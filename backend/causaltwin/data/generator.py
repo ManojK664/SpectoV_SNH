@@ -181,7 +181,9 @@ register_scenario(
         dataset_id="canonical_scm",
         domain=DomainType.CUSTOM,
         title="Canonical Confounded SCM",
-        description="Minimal ground-truth benchmark separating true root cause from a confounded proxy.",
+        description=(
+            "Minimal ground-truth benchmark separating true root cause from a confounded proxy."
+        ),
         target_node="failure_risk",
         variables=[
             VariableMetadata(
@@ -220,7 +222,9 @@ register_scenario(
                 max_bound=180.0,
                 intervention_cost=1.0,
                 true_role=NodeRole.SPURIOUS_PROXY,
-                description="Highly correlated downstream/confounded proxy with zero causal effect on failure.",
+                description=(
+                    "Highly correlated proxy gauge with zero causal effect on failure."
+                ),
             ),
             VariableMetadata(
                 name="failure_risk",
