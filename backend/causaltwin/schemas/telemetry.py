@@ -1,12 +1,12 @@
 """Telemetry, discrete event, and variable metadata schemas."""
 
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
 
-class DomainType(str, Enum):
+class DomainType(StrEnum):
     """Supported digital twin operational domains."""
 
     MANUFACTURING = "manufacturing"
@@ -15,7 +15,7 @@ class DomainType(str, Enum):
     CUSTOM = "custom"
 
 
-class NodeRole(str, Enum):
+class NodeRole(StrEnum):
     """Causal role classification of a system variable relative to failure."""
 
     ROOT_CAUSE = "root_cause"
