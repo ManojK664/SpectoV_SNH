@@ -20,11 +20,11 @@ def _manufacturing_step(
 ) -> dict[str, float]:
     """Structural equations for CNC spindle wear and bearing failure."""
     # Exogenous factory demand regime (rises sharply after step 260)
-    regime_boost = 0.95 if step >= 260 else 0.0
+    regime_boost = 1.0 if step >= 260 else 0.0
     batch_load = float(
         interventions["order_batch_load"]
         if "order_batch_load" in interventions
-        else 60.0 + 10.0 * np.sin(step / 30.0) + 22.0 * regime_boost + rng.normal(0.0, 2.0)
+        else 60.0 + 6.0 * np.sin(step / 30.0) + 28.0 * regime_boost + rng.normal(0.0, 2.0)
     )
 
     feed_rate = float(
@@ -81,9 +81,9 @@ def _manufacturing_step(
     )
 
     failure_logit = (
-        -3.1
-        + 0.19 * (bearing_temp - 62.0)
-        + 0.95 * (vibration - 2.1)
+        -2.7
+        + 0.24 * (bearing_temp - 62.0)
+        + 1.15 * (vibration - 2.0)
         + 0.03 * (batch_load - 60.0)
         - 0.0004 * (cooling_fan - 1800.0)
     )
