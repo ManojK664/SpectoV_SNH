@@ -3,6 +3,8 @@
 from causaltwin.causal.discovery import (
     discover_causal_graph,
     estimate_lagged_granger_edges,
+    partial_correlation_test,
+    prune_and_discover_contemporaneous_edges,
 )
 from causaltwin.causal.preprocessing import (
     PreparedTelemetry,
@@ -20,6 +22,8 @@ __all__ = [
     "compute_lagged_cross_correlation",
     "discover_causal_graph",
     "estimate_lagged_granger_edges",
+    "partial_correlation_test",
     "prepare_causal_inputs",
+    "prune_and_discover_contemporaneous_edges",
     "standardize_dataframe",
 ]

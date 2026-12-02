@@ -1,5 +1,7 @@
 """Dynamic causal graph discovery combining lagged Granger-Ridge and CI pruning."""
 
+from itertools import combinations
+
 import numpy as np
 from scipy import stats
 from sklearn.linear_model import Ridge
@@ -14,7 +16,11 @@ from causaltwin.schemas.causal import CausalEdge, CausalGraphResponse, CausalNod
 from causaltwin.schemas.telemetry import NodeRole, SystemDataset
 
 
-def _fit_ridge_rss(x: np.ndarray, y: np.ndarray, ridge_alpha: float = 1.5) -> tuple[np.ndarray, float]:
+def _fit_ridge_rss(
+    x: np.ndarray,
+    y: np.ndarray,
+    ridge_alpha: float = 0.2,
+) -> tuple[np.ndarray, float]:
     model = Ridge(alpha=ridge_alpha, fit_intercept=False)
     model.fit(x, y)
     preds = model.predict(x)
@@ -22,12 +28,46 @@ def _fit_ridge_rss(x: np.ndarray, y: np.ndarray, ridge_alpha: float = 1.5) -> tu
     return model.coef_.astype(float), max(rss, 1e-12)
 
 
+def partial_correlation_test(
+    data: np.ndarray,
+    i: int,
+    j: int,
+    cond_indices: list[int],
+) -> tuple[float, float]:
+    """Compute partial Pearson correlation and two-sided Fisher-z p-value."""
+    n = data.shape[0]
+    xi = data[:, i]
+    xj = data[:, j]
+
+    if cond_indices:
+        z = data[:, cond_indices]
+        z_aug = np.column_stack([np.ones(n), z])
+        beta_i, *_ = np.linalg.lstsq(z_aug, xi, rcond=None)
+        beta_j, *_ = np.linalg.lstsq(z_aug, xj, rcond=None)
+        res_i = xi - z_aug @ beta_i
+        res_j = xj - z_aug @ beta_j
+    else:
+        res_i = xi - float(np.mean(xi))
+        res_j = xj - float(np.mean(xj))
+
+    std_i = float(np.std(res_i))
+    std_j = float(np.std(res_j))
+    if std_i < 1e-10 or std_j < 1e-10:
+        return 0.0, 1.0
+
+    r = float(np.clip(np.dot(res_i, res_j) / (n * std_i * std_j), -0.9999, 0.9999))
+    dof = max(n - len(cond_indices) - 3, 1)
+    fisher_z = 0.5 * np.log((1.0 + r) / (1.0 - r)) * np.sqrt(dof)
+    p_value = float(2.0 * (1.0 - stats.norm.cdf(abs(fisher_z))))
+    return r, p_value
+
+
 def estimate_lagged_granger_edges(
     prep: PreparedTelemetry,
     max_lag: int = 2,
     alpha: float = settings.significance_alpha,
-    min_weight: float = 0.08,
-    ridge_alpha: float = 1.5,
+    min_weight: float = 0.10,
+    ridge_alpha: float = 0.2,
 ) -> list[CausalEdge]:
     """Discover time-lagged causal edges X(t-tau) -> Y(t) via multivariate Granger-Ridge."""
     cols = prep.sensor_cols
@@ -84,6 +124,146 @@ def estimate_lagged_granger_edges(
     return edges
 
 
+def _compute_innovation_residuals(
+    prep: PreparedTelemetry,
+    lagged_edges: list[CausalEdge],
+    max_lag: int = 2,
+) -> np.ndarray:
+    """Remove predictable lagged autoregressive & lagged-parent effects before CI testing."""
+    cols = prep.sensor_cols
+    lag_df, col_map = build_lagged_feature_matrix(prep.standardized_df, cols, max_lag=max_lag)
+    residuals = np.zeros((len(lag_df), len(cols)), dtype=float)
+
+    for idx, col in enumerate(cols):
+        y = lag_df[col].to_numpy(dtype=float)
+        parent_cols = [col_map[(col, lag)] for lag in range(1, max_lag + 1)]
+        for edge in lagged_edges:
+            if edge.target == col:
+                parent_cols.append(col_map[(edge.source, edge.lag)])
+        parent_cols = list(dict.fromkeys(parent_cols))
+        x_lag = lag_df[parent_cols].to_numpy(dtype=float)
+        beta, *_ = np.linalg.lstsq(x_lag, y, rcond=None)
+        res = y - x_lag @ beta
+        std = float(np.std(res))
+        residuals[:, idx] = res / std if std > 1e-8 else res
+
+    return residuals
+
+
+def prune_and_discover_contemporaneous_edges(
+    prep: PreparedTelemetry,
+    lagged_edges: list[CausalEdge],
+    controllable_map: dict[str, bool],
+    max_lag: int = 2,
+    alpha: float = settings.significance_alpha,
+    min_weight: float = 0.12,
+) -> tuple[list[CausalEdge], list[CausalEdge]]:
+    """Run PC-style conditional independence pruning and discover contemporaneous edges."""
+    cols = prep.sensor_cols
+    col_to_idx = {c: i for i, c in enumerate(cols)}
+    innovations = _compute_innovation_residuals(prep, lagged_edges, max_lag=max_lag)
+    n_cols = len(cols)
+
+    # Step 1: Build contemporaneous skeleton via PC-style conditional independence pruning
+    adj: dict[int, set[int]] = {i: set(range(n_cols)) - {i} for i in range(n_cols)}
+
+    for cond_size in range(0, min(4, n_cols - 1)):
+        pairs = [(i, j) for i in range(n_cols) for j in range(i + 1, n_cols) if j in adj[i]]
+        for i, j in pairs:
+            neighbors = sorted((adj[i] | adj[j]) - {i, j})
+            if len(neighbors) < cond_size:
+                continue
+            for cond in combinations(neighbors, cond_size):
+                r, p_val = partial_correlation_test(innovations, i, j, list(cond))
+                if p_val > alpha or abs(r) < min_weight:
+                    adj[i].discard(j)
+                    adj[j].discard(i)
+                    break
+
+    # Step 2: Orient skeleton using target sink, lagged ancestry, and causal priority
+    lag_ancestors: dict[str, set[str]] = {c: set() for c in cols}
+    for edge in lagged_edges:
+        lag_ancestors[edge.target].add(edge.source)
+
+    contemp_edges: list[CausalEdge] = []
+    for i in range(n_cols):
+        for j in range(i + 1, n_cols):
+            if j not in adj[i]:
+                continue
+            name_i, name_j = cols[i], cols[j]
+            r, p_val = partial_correlation_test(innovations, i, j, [])
+            shared = sorted((adj[i] & adj[j]) - {i, j})
+            if shared:
+                r_dir, p_dir = partial_correlation_test(innovations, i, j, shared)
+                if p_dir > alpha or abs(r_dir) < min_weight:
+                    continue
+                r, p_val = r_dir, p_dir
+
+            if name_j == prep.target_node:
+                src, dst = name_i, name_j
+            elif name_i == prep.target_node:
+                src, dst = name_j, name_i
+            elif name_i in lag_ancestors[name_j] and name_j not in lag_ancestors[name_i]:
+                src, dst = name_i, name_j
+            elif name_j in lag_ancestors[name_i] and name_i not in lag_ancestors[name_j]:
+                src, dst = name_j, name_i
+            elif not controllable_map.get(name_i, False) and controllable_map.get(name_j, False):
+                src, dst = name_i, name_j
+            elif not controllable_map.get(name_j, False) and controllable_map.get(name_i, False):
+                src, dst = name_j, name_i
+            else:
+                src_idx, dst_idx = col_to_idx[name_i], col_to_idx[name_j]
+                if len(adj[src_idx]) >= len(adj[dst_idx]):
+                    src, dst = name_i, name_j
+                else:
+                    src, dst = name_j, name_i
+
+            src_idx = col_to_idx[src]
+            dst_idx = col_to_idx[dst]
+            other_nbrs = [k for k in adj[dst_idx] if k != src_idx and cols[k] != prep.target_node]
+            x_reg = innovations[:, [src_idx, *other_nbrs]]
+            beta, _ = _fit_ridge_rss(x_reg, innovations[:, dst_idx], ridge_alpha=0.1)
+            weight = float(beta[0])
+
+            if abs(weight) >= min_weight:
+                contemp_edges.append(
+                    CausalEdge(
+                        source=src,
+                        target=dst,
+                        weight=round(weight, 4),
+                        lag=0,
+                        p_value=round(p_val, 6),
+                        confidence=round(float(np.clip(1.0 - p_val, 0.0, 0.999)), 4),
+                        edge_type="direct",
+                    )
+                )
+
+    # Step 3: Prune lagged edges that vanish when conditioned on contemporaneous parents
+    kept_lagged: list[CausalEdge] = []
+    lag_df, col_map = build_lagged_feature_matrix(prep.standardized_df, cols, max_lag=max_lag)
+    lag_arr = lag_df.to_numpy(dtype=float)
+    lag_col_idx = {c: k for k, c in enumerate(lag_df.columns)}
+
+    contemp_parents: dict[str, list[str]] = {c: [] for c in cols}
+    for e in contemp_edges:
+        contemp_parents[e.target].append(e.source)
+
+    for edge in lagged_edges:
+        cond_names = [col_map[(edge.target, lag)] for lag in range(1, max_lag + 1)]
+        for parent in contemp_parents.get(edge.target, []):
+            if parent != edge.source:
+                cond_names.append(parent)
+        cond_indices = [lag_col_idx[name] for name in dict.fromkeys(cond_names)]
+        src_lag_idx = lag_col_idx[col_map[(edge.source, edge.lag)]]
+        dst_idx = lag_col_idx[edge.target]
+
+        r_cond, p_cond = partial_correlation_test(lag_arr, src_lag_idx, dst_idx, cond_indices)
+        if p_cond <= alpha and abs(r_cond) >= min_weight:
+            kept_lagged.append(edge)
+
+    return kept_lagged, contemp_edges
+
+
 def discover_causal_graph(
     dataset: SystemDataset,
     window_start: int | None = None,
@@ -91,12 +271,21 @@ def discover_causal_graph(
     max_lag: int = 2,
     alpha: float = settings.significance_alpha,
 ) -> CausalGraphResponse:
-    """Build a CausalGraphResponse from windowed telemetry using lagged Granger-Ridge."""
+    """Build a CausalGraphResponse with lagged + CI-pruned contemporaneous causal edges."""
     prep = prepare_causal_inputs(dataset, window_start=window_start, window_end=window_end)
     start_idx = max(0, window_start or 0)
     end_idx = start_idx + len(prep.raw_df)
 
-    edges = estimate_lagged_granger_edges(prep, max_lag=max_lag, alpha=alpha)
+    controllable_map = {v.name: v.controllable for v in dataset.variables}
+    raw_lagged = estimate_lagged_granger_edges(prep, max_lag=max_lag, alpha=alpha)
+    lagged_edges, contemp_edges = prune_and_discover_contemporaneous_edges(
+        prep=prep,
+        lagged_edges=raw_lagged,
+        controllable_map=controllable_map,
+        max_lag=max_lag,
+        alpha=alpha,
+    )
+    edges = sorted([*lagged_edges, *contemp_edges], key=lambda e: abs(e.weight), reverse=True)
 
     target_series = prep.raw_df[dataset.target_node].astype(float)
     nodes: list[CausalNode] = []
@@ -132,5 +321,8 @@ def discover_causal_graph(
         edges=edges,
         drift_detected=False,
         drift_score=0.0,
-        summary=f"Discovered {len(edges)} lagged causal links across {len(nodes)} variables.",
+        summary=(
+            f"Discovered {len(edges)} causal links "
+            f"({len(lagged_edges)} lagged, {len(contemp_edges)} contemporaneous)."
+        ),
     )
