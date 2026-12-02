@@ -315,17 +315,32 @@ class StructuralCausalModel:
         baseline_rollout = self._rollout_horizon(anchor_idx, horizon_steps, {}, regime_noise)
         do_rollout = self._rollout_horizon(anchor_idx, horizon_steps, do_map, regime_noise)
 
+        return self._build_simulation_response(
+            resolved_specs=resolved_specs,
+            baseline_rollout=baseline_rollout,
+            alt_rollout=do_rollout,
+            explanation_prefix="Applying",
+        )
+
+    def _build_simulation_response(
+        self,
+        resolved_specs: list[InterventionSpec],
+        baseline_rollout: list[dict[str, float]],
+        alt_rollout: list[dict[str, float]],
+        explanation_prefix: str,
+        step_note: str = "",
+    ) -> SimulationResponse:
+        """Assemble confidence intervals, NodeDeltas, and trajectory comparison."""
         base_final = baseline_rollout[-1]
-        do_final = do_rollout[-1]
+        alt_final = alt_rollout[-1]
 
         base_prob = float(np.clip(base_final[self.target_node], 0.0, 1.0))
-        do_prob = float(np.clip(do_final[self.target_node], 0.0, 1.0))
-        reduction_abs = base_prob - do_prob
+        alt_prob = float(np.clip(alt_final[self.target_node], 0.0, 1.0))
+        reduction_abs = base_prob - alt_prob
         reduction_rel = (reduction_abs / base_prob * 100.0) if base_prob > 1e-6 else 0.0
 
-        # Analytical 95% confidence band from target structural equation residual std
         target_eq = self.equations[self.target_node]
-        clamped_p = float(np.clip(do_prob, 1e-4, 1.0 - 1e-4))
+        clamped_p = float(np.clip(alt_prob, 1e-4, 1.0 - 1e-4))
         center_logit = float(np.log(clamped_p / (1.0 - clamped_p)))
         margin = 1.96 * max(target_eq.noise_std, 0.12)
         conf_low = float(np.clip(_sigmoid(center_logit - margin), 0.0, 1.0))
@@ -336,7 +351,7 @@ class StructuralCausalModel:
             if col == self.target_node:
                 continue
             before = float(base_final[col])
-            after = float(do_final[col])
+            after = float(alt_final[col])
             delta = after - before
             delta_pct = (delta / abs(before) * 100.0) if abs(before) > 1e-8 else 0.0
             node_deltas.append(
@@ -354,8 +369,8 @@ class StructuralCausalModel:
             f"{spec.variable} ({spec.delta_pct:+.1f}%)" for spec in resolved_specs
         )
         explanation = (
-            f"Applying do({action_desc}) is predicted to shift {self.target_node} from "
-            f"{base_prob * 100:.1f}% to {do_prob * 100:.1f}% "
+            f"{explanation_prefix} do({action_desc}){step_note} is predicted to shift "
+            f"{self.target_node} from {base_prob * 100:.1f}% to {alt_prob * 100:.1f}% "
             f"(Δ {reduction_abs * 100:+.1f} pp, {reduction_rel:+.1f}% relative)."
         )
 
@@ -363,7 +378,7 @@ class StructuralCausalModel:
             dataset_id=self.dataset_id,
             interventions_applied=resolved_specs,
             baseline_failure_prob=round(base_prob, 4),
-            intervened_failure_prob=round(do_prob, 4),
+            intervened_failure_prob=round(alt_prob, 4),
             failure_reduction_abs=round(reduction_abs, 4),
             failure_reduction_rel_pct=round(reduction_rel, 2),
             confidence_low=round(conf_low, 4),
@@ -376,7 +391,93 @@ class StructuralCausalModel:
             ],
             counterfactual_trajectory=[
                 round(float(np.clip(step[self.target_node], 0.0, 1.0)), 4)
-                for step in do_rollout
+                for step in alt_rollout
             ],
             explanation=explanation,
+        )
+
+    def abduct_exogenous_noise(self, start_step: int, end_step: int) -> list[dict[str, float]]:
+        """Step 1 (Abduction): extract observed noise U_i(t) for [start_step, end_step)."""
+        if not self.is_fitted:
+            raise RuntimeError("StructuralCausalModel must be fitted before abduction")
+
+        safe_start = max(self.max_lag, start_step)
+        safe_end = min(len(self.history_df), end_step)
+        abduced: list[dict[str, float]] = []
+        for idx in range(safe_start, safe_end):
+            res_idx = idx - self.max_lag
+            abduced.append(
+                {
+                    node_name: float(eq.residuals[res_idx])
+                    for node_name, eq in self.equations.items()
+                }
+            )
+        return abduced
+
+    def counterfactual(
+        self,
+        interventions: list[InterventionSpec],
+        horizon_steps: int = 30,
+        reference_step: int | None = None,
+    ) -> SimulationResponse:
+        """Pearl 3-step Counterfactual (Abduction -> Action -> Prediction) on observed history."""
+        if not self.is_fitted:
+            raise RuntimeError("StructuralCausalModel must be fitted before counterfactual query")
+
+        total = len(self.history_df)
+        end_idx = (
+            total - 1
+            if reference_step is None
+            else min(max(reference_step, self.max_lag), total - 1)
+        )
+        start_idx = max(self.max_lag, end_idx - horizon_steps + 1)
+
+        anchor_row = {col: float(self.history_df.iloc[end_idx][col]) for col in self.topo_order}
+        do_map, resolved_specs = self.resolve_interventions(interventions, anchor_row)
+
+        # Step 1: Abduct historical exogenous noises U_i(t) across [start_idx, end_idx]
+        abduced_noises = self.abduct_exogenous_noise(start_idx, end_idx + 1)
+
+        # Build historical lag buffer just prior to start_idx
+        buffer: list[dict[str, float]] = [
+            {col: float(self.history_df.iloc[i][col]) for col in self.topo_order}
+            for i in range(max(0, start_idx - self.max_lag), start_idx)
+        ]
+
+        observed_rollout: list[dict[str, float]] = []
+        cf_rollout: list[dict[str, float]] = []
+
+        # Steps 2 & 3: Action (do_map surgery) + Prediction under abducted noise U_i(t)
+        for offset, step_idx in enumerate(range(start_idx, end_idx + 1)):
+            obs_row = {col: float(self.history_df.iloc[step_idx][col]) for col in self.topo_order}
+            observed_rollout.append(obs_row)
+
+            step_noise = abduced_noises[offset]
+            cf_state: dict[str, float] = {}
+            for node_name in self.topo_order:
+                if node_name in do_map:
+                    cf_state[node_name] = float(do_map[node_name])
+                    continue
+
+                eq = self.equations[node_name]
+                parent_vals = [
+                    cf_state[t.variable]
+                    if t.lag == 0
+                    else float(buffer[-t.lag][t.variable])
+                    for t in eq.parents
+                ]
+                cf_state[node_name] = eq.predict_with_noise(
+                    parent_vals,
+                    step_noise.get(node_name, 0.0),
+                )
+
+            buffer.append(cf_state)
+            cf_rollout.append(cf_state)
+
+        return self._build_simulation_response(
+            resolved_specs=resolved_specs,
+            baseline_rollout=observed_rollout,
+            alt_rollout=cf_rollout,
+            explanation_prefix="Counterfactual replay with",
+            step_note=f" from step {start_idx} to {end_idx}",
         )
