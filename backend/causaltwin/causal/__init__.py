@@ -1,5 +1,6 @@
 """Causal discovery, structural causal modeling, and baseline comparison modules."""
 
+from causaltwin.causal.baseline import CorrelationalBaseline, CorrelationalFeatureRank
 from causaltwin.causal.discovery import (
     classify_node_roles_and_effects,
     compute_graph_drift,
@@ -20,6 +21,8 @@ from causaltwin.causal.preprocessing import (
 )
 
 __all__ = [
+    "CorrelationalBaseline",
+    "CorrelationalFeatureRank",
     "PreparedTelemetry",
     "build_lagged_feature_matrix",
     "check_stationarity_flags",
