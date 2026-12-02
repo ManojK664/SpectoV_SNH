@@ -19,11 +19,19 @@ from causaltwin.causal.preprocessing import (
     prepare_causal_inputs,
     standardize_dataframe,
 )
+from causaltwin.causal.scm import (
+    ParentTerm,
+    StructuralCausalModel,
+    StructuralEquation,
+)
 
 __all__ = [
     "CorrelationalBaseline",
     "CorrelationalFeatureRank",
+    "ParentTerm",
     "PreparedTelemetry",
+    "StructuralCausalModel",
+    "StructuralEquation",
     "build_lagged_feature_matrix",
     "check_stationarity_flags",
     "classify_node_roles_and_effects",
