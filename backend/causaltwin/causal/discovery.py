@@ -2,6 +2,7 @@
 
 from itertools import combinations
 
+import networkx as nx
 import numpy as np
 from scipy import stats
 from sklearn.linear_model import Ridge
@@ -207,9 +208,17 @@ def prune_and_discover_contemporaneous_edges(
                 src, dst = name_i, name_j
             elif name_j in lag_ancestors[name_i] and name_i not in lag_ancestors[name_j]:
                 src, dst = name_j, name_i
-            elif not controllable_map.get(name_i, False) and controllable_map.get(name_j, False):
+            elif (
+                not controllable_map.get(name_i, False)
+                and controllable_map.get(name_j, False)
+                and not lag_ancestors[name_i]
+            ):
                 src, dst = name_i, name_j
-            elif not controllable_map.get(name_j, False) and controllable_map.get(name_i, False):
+            elif (
+                not controllable_map.get(name_j, False)
+                and controllable_map.get(name_i, False)
+                and not lag_ancestors[name_j]
+            ):
                 src, dst = name_j, name_i
             else:
                 src_idx, dst_idx = col_to_idx[name_i], col_to_idx[name_j]
@@ -251,8 +260,7 @@ def prune_and_discover_contemporaneous_edges(
     for edge in lagged_edges:
         cond_names = [col_map[(edge.target, lag)] for lag in range(1, max_lag + 1)]
         for parent in contemp_parents.get(edge.target, []):
-            if parent != edge.source:
-                cond_names.append(parent)
+            cond_names.append(parent)
         cond_indices = [lag_col_idx[name] for name in dict.fromkeys(cond_names)]
         src_lag_idx = lag_col_idx[col_map[(edge.source, edge.lag)]]
         dst_idx = lag_col_idx[edge.target]
@@ -264,6 +272,116 @@ def prune_and_discover_contemporaneous_edges(
     return kept_lagged, contemp_edges
 
 
+def enforce_dag_acyclicity(
+    edges: list[CausalEdge],
+    target_node: str,
+) -> list[CausalEdge]:
+    """Deduplicate (source, target) pairs and greedily prune cycle-forming edges."""
+    best_by_pair: dict[tuple[str, str], CausalEdge] = {}
+    for edge in edges:
+        if edge.source == edge.target or edge.source == target_node:
+            continue
+        pair = (edge.source, edge.target)
+        prev = best_by_pair.get(pair)
+        if prev is None:
+            best_by_pair[pair] = edge
+        elif edge.target == target_node and prev.lag > 0 and edge.lag == 0:
+            best_by_pair[pair] = edge
+        elif edge.target == target_node and prev.lag == 0 and edge.lag > 0:
+            continue
+        elif abs(edge.weight) > abs(prev.weight):
+            best_by_pair[pair] = edge
+
+    ranked = sorted(
+        best_by_pair.values(),
+        key=lambda e: (abs(e.weight) * e.confidence, e.lag == 0),
+        reverse=True,
+    )
+
+    dag = nx.DiGraph()
+    acyclic_edges: list[CausalEdge] = []
+    for edge in ranked:
+        dag.add_node(edge.source)
+        dag.add_node(edge.target)
+        if not nx.has_path(dag, edge.target, edge.source):
+            dag.add_edge(edge.source, edge.target, weight=edge.weight, lag=edge.lag)
+            acyclic_edges.append(edge)
+
+    return acyclic_edges
+
+
+def classify_node_roles_and_effects(
+    edges: list[CausalEdge],
+    nodes: list[CausalNode],
+    target_node: str,
+) -> tuple[list[CausalNode], list[CausalEdge]]:
+    """Compute total causal path effects on target and classify node/edge causal roles."""
+    dag = nx.DiGraph()
+    for node in nodes:
+        dag.add_node(node.name)
+    for edge in edges:
+        dag.add_edge(edge.source, edge.target, weight=edge.weight)
+
+    node_map = {n.name: n for n in nodes}
+    updated_nodes: list[CausalNode] = []
+
+    for node in nodes:
+        if node.name == target_node:
+            updated_nodes.append(node.model_copy(update={"role": NodeRole.TARGET}))
+            continue
+
+        total_effect = 0.0
+        if dag.has_node(node.name) and dag.has_node(target_node):
+            for path in nx.all_simple_paths(dag, source=node.name, target=target_node):
+                path_weight = 1.0
+                for u, v in zip(path[:-1], path[1:], strict=True):
+                    path_weight *= float(dag[u][v]["weight"])
+                total_effect += path_weight
+
+        out_targets = list(dag.successors(node.name))
+        in_sources = list(dag.predecessors(node.name))
+        drives_controllable = any(node_map[t].controllable for t in out_targets if t in node_map)
+        has_ctrl_parent = any(node_map[s].controllable for s in in_sources if s in node_map)
+
+        if not node.controllable and not has_ctrl_parent and (
+            len(out_targets) >= 2 or drives_controllable
+        ):
+            role = NodeRole.CONFOUNDER
+        elif abs(total_effect) < 0.05 and abs(node.correlation_with_target) >= 0.30:
+            role = NodeRole.SPURIOUS_PROXY
+        elif node.controllable and abs(total_effect) >= 0.05:
+            role = NodeRole.ROOT_CAUSE
+        elif not node.controllable and abs(total_effect) >= 0.05 and len(in_sources) >= 1:
+            role = NodeRole.MEDIATOR
+        else:
+            role = NodeRole.OBSERVABLE
+
+        updated_nodes.append(
+            node.model_copy(
+                update={
+                    "role": role,
+                    "causal_effect_on_target": round(total_effect, 4),
+                }
+            )
+        )
+
+    role_by_name = {n.name: n.role for n in updated_nodes}
+    updated_edges: list[CausalEdge] = []
+    for edge in edges:
+        src_role = role_by_name.get(edge.source, NodeRole.OBSERVABLE)
+        if edge.lag > 0:
+            edge_type = "lagged"
+        elif src_role == NodeRole.CONFOUNDER and edge.target != target_node:
+            edge_type = "confounded"
+        elif src_role == NodeRole.MEDIATOR and edge.target != target_node:
+            edge_type = "mediated"
+        else:
+            edge_type = "direct"
+        updated_edges.append(edge.model_copy(update={"edge_type": edge_type}))
+
+    return updated_nodes, updated_edges
+
+
 def discover_causal_graph(
     dataset: SystemDataset,
     window_start: int | None = None,
@@ -271,7 +389,7 @@ def discover_causal_graph(
     max_lag: int = 2,
     alpha: float = settings.significance_alpha,
 ) -> CausalGraphResponse:
-    """Build a CausalGraphResponse with lagged + CI-pruned contemporaneous causal edges."""
+    """Build an acyclic CausalGraphResponse with classified node roles and path effects."""
     prep = prepare_causal_inputs(dataset, window_start=window_start, window_end=window_end)
     start_idx = max(0, window_start or 0)
     end_idx = start_idx + len(prep.raw_df)
@@ -285,7 +403,8 @@ def discover_causal_graph(
         max_lag=max_lag,
         alpha=alpha,
     )
-    edges = sorted([*lagged_edges, *contemp_edges], key=lambda e: abs(e.weight), reverse=True)
+    raw_edges = sorted([*lagged_edges, *contemp_edges], key=lambda e: abs(e.weight), reverse=True)
+    edges = enforce_dag_acyclicity(raw_edges, target_node=dataset.target_node)
 
     target_series = prep.raw_df[dataset.target_node].astype(float)
     nodes: list[CausalNode] = []
@@ -312,17 +431,25 @@ def discover_causal_graph(
             )
         )
 
+    classified_nodes, classified_edges = classify_node_roles_and_effects(
+        edges=edges,
+        nodes=nodes,
+        target_node=dataset.target_node,
+    )
+    lagged_count = sum(1 for e in classified_edges if e.lag > 0)
+    contemp_count = len(classified_edges) - lagged_count
+
     return CausalGraphResponse(
         dataset_id=dataset.dataset_id,
         target_node=dataset.target_node,
         window_start=start_idx,
         window_end=end_idx,
-        nodes=nodes,
-        edges=edges,
+        nodes=classified_nodes,
+        edges=classified_edges,
         drift_detected=False,
         drift_score=0.0,
         summary=(
-            f"Discovered {len(edges)} causal links "
-            f"({len(lagged_edges)} lagged, {len(contemp_edges)} contemporaneous)."
+            f"Discovered acyclic DAG with {len(classified_edges)} causal links "
+            f"({lagged_count} lagged, {contemp_count} contemporaneous)."
         ),
     )
