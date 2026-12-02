@@ -47,8 +47,11 @@ SpectoV_SNH/
 │   ├── pyproject.toml           # uv / PEP 621 project configuration
 │   ├── causaltwin/
 │   │   ├── schemas/             # Pydantic v2 telemetry & causal contracts
-│   │   └── data/                # Ground-truth SCM simulators & heterogeneous ingestion
-│   └── tests/                   # Schema & do()-divergence unit tests
+│   │   ├── data/                # Ground-truth SCM simulators & heterogeneous ingestion
+│   │   └── causal/              # Lagged + CI discovery, baseline, SCM & counterfactuals
+│   └── tests/                   # Schema, divergence, discovery & SCM oracle tests
+├── docs/
+│   └── math_formulation.md      # SCM, do()-calculus & counterfactual equations
 ├── LICENSE
 └── README.md
 ```
@@ -68,7 +71,7 @@ uv run pytest -v
 ## Roadmap Progress
 
 - [x] **Day 1 (Dec 1):** Repository foundation, Pydantic v2 schemas, multi-domain SCM ground-truth simulators, heterogeneous stream alignment, CSV/JSON ingestion, divergence tests, CI workflow.
-- [ ] **Day 2 (Dec 2):** Lagged + contemporaneous causal graph discovery, dynamic drift detection, SCM `do()`-simulator, counterfactual engine.
+- [x] **Day 2 (Dec 2):** Lagged + contemporaneous causal graph discovery, dynamic drift detection, correlational baseline comparison, SCM `do()`-simulator, counterfactual engine, oracle alignment tests, math formulation docs.
 - [ ] **Day 3 (Dec 3):** Minimum-cost intervention optimizer, bootstrap confidence layer, FastAPI REST & WebSocket endpoints.
 - [ ] **Day 4 (Dec 4):** Interactive React + TypeScript Causal DAG dashboard & live telemetry viewer.
 - [ ] **Day 5 (Dec 5):** What-If simulator controls, Correlation-vs-Causation comparison card, benchmark suite (`SHD`, `F1`, `Regret`).
