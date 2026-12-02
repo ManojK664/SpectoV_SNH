@@ -9,7 +9,12 @@ from sklearn.linear_model import Ridge
 
 from causaltwin.causal.discovery import discover_causal_graph
 from causaltwin.data.ingestion import dataset_to_dataframe
-from causaltwin.schemas.causal import CausalGraphResponse
+from causaltwin.schemas.causal import (
+    CausalGraphResponse,
+    InterventionSpec,
+    NodeDelta,
+    SimulationResponse,
+)
 from causaltwin.schemas.telemetry import SystemDataset
 
 
@@ -198,3 +203,180 @@ class StructuralCausalModel:
             noise = float(eq.residuals[res_idx])
             reconstructed[node_name] = round(eq.predict_with_noise(parent_vals, noise), 4)
         return reconstructed
+
+    def resolve_interventions(
+        self,
+        specs: list[InterventionSpec],
+        reference_row: dict[str, float],
+    ) -> tuple[dict[str, float], list[InterventionSpec]]:
+        """Convert InterventionSpec entries (target_value or delta_pct) into concrete values."""
+        if not self.is_fitted:
+            raise RuntimeError(
+                "StructuralCausalModel must be fitted before resolving interventions"
+            )
+
+        do_map: dict[str, float] = {}
+        resolved_specs: list[InterventionSpec] = []
+
+        for spec in specs:
+            if spec.variable not in self.equations:
+                raise KeyError(f"Variable '{spec.variable}' not found in fitted SCM")
+            base_val = float(reference_row[spec.variable])
+            if spec.target_value is not None:
+                target_val = float(spec.target_value)
+                delta_pct = (
+                    ((target_val - base_val) / abs(base_val)) * 100.0
+                    if abs(base_val) > 1e-8
+                    else 0.0
+                )
+            else:
+                pct = float(spec.delta_pct or 0.0)
+                target_val = base_val * (1.0 + pct / 100.0)
+                delta_pct = pct
+
+            do_map[spec.variable] = target_val
+            resolved_specs.append(
+                InterventionSpec(
+                    variable=spec.variable,
+                    target_value=round(target_val, 4),
+                    delta_pct=round(delta_pct, 2),
+                )
+            )
+        return do_map, resolved_specs
+
+    def _rollout_horizon(
+        self,
+        anchor_idx: int,
+        horizon_steps: int,
+        do_map: dict[str, float],
+        noise_by_node: dict[str, float],
+    ) -> list[dict[str, float]]:
+        """Propagate structural equations forward over horizon_steps under graph surgery."""
+        buffer: list[dict[str, float]] = [
+            {col: float(self.history_df.iloc[i][col]) for col in self.topo_order}
+            for i in range(max(0, anchor_idx - self.max_lag), anchor_idx + 1)
+        ]
+
+        rollout: list[dict[str, float]] = []
+        for _ in range(horizon_steps):
+            current: dict[str, float] = {}
+            for node_name in self.topo_order:
+                if node_name in do_map:
+                    # Pearl do()-surgery: sever incoming parent links and clamp node value
+                    current[node_name] = float(do_map[node_name])
+                    continue
+
+                eq = self.equations[node_name]
+                parent_vals = [
+                    current[t.variable]
+                    if t.lag == 0
+                    else float(buffer[-t.lag][t.variable])
+                    for t in eq.parents
+                ]
+                current[node_name] = eq.predict_with_noise(
+                    parent_vals,
+                    noise_by_node.get(node_name, 0.0),
+                )
+
+            buffer.append(current)
+            rollout.append(current)
+        return rollout
+
+    def intervene(
+        self,
+        interventions: list[InterventionSpec],
+        horizon_steps: int = 30,
+        reference_step: int | None = None,
+    ) -> SimulationResponse:
+        """Apply do(X=x) graph surgery and simulate downstream steady-state effects."""
+        if not self.is_fitted:
+            raise RuntimeError("StructuralCausalModel must be fitted before intervention")
+
+        total = len(self.history_df)
+        anchor_idx = (
+            total - 1
+            if reference_step is None
+            else min(max(reference_step, self.max_lag), total - 1)
+        )
+        res_end = anchor_idx - self.max_lag + 1
+        res_start = max(0, res_end - 8)
+
+        # Hold regime-level exogenous noise steady across baseline vs intervened comparison
+        regime_noise: dict[str, float] = {
+            node_name: float(np.mean(eq.residuals[res_start:res_end]))
+            if res_end > res_start
+            else 0.0
+            for node_name, eq in self.equations.items()
+        }
+
+        anchor_row = {col: float(self.history_df.iloc[anchor_idx][col]) for col in self.topo_order}
+        do_map, resolved_specs = self.resolve_interventions(interventions, anchor_row)
+
+        baseline_rollout = self._rollout_horizon(anchor_idx, horizon_steps, {}, regime_noise)
+        do_rollout = self._rollout_horizon(anchor_idx, horizon_steps, do_map, regime_noise)
+
+        base_final = baseline_rollout[-1]
+        do_final = do_rollout[-1]
+
+        base_prob = float(np.clip(base_final[self.target_node], 0.0, 1.0))
+        do_prob = float(np.clip(do_final[self.target_node], 0.0, 1.0))
+        reduction_abs = base_prob - do_prob
+        reduction_rel = (reduction_abs / base_prob * 100.0) if base_prob > 1e-6 else 0.0
+
+        # Analytical 95% confidence band from target structural equation residual std
+        target_eq = self.equations[self.target_node]
+        clamped_p = float(np.clip(do_prob, 1e-4, 1.0 - 1e-4))
+        center_logit = float(np.log(clamped_p / (1.0 - clamped_p)))
+        margin = 1.96 * max(target_eq.noise_std, 0.12)
+        conf_low = float(np.clip(_sigmoid(center_logit - margin), 0.0, 1.0))
+        conf_high = float(np.clip(_sigmoid(center_logit + margin), 0.0, 1.0))
+
+        node_deltas: list[NodeDelta] = []
+        for col in self.topo_order:
+            if col == self.target_node:
+                continue
+            before = float(base_final[col])
+            after = float(do_final[col])
+            delta = after - before
+            delta_pct = (delta / abs(before) * 100.0) if abs(before) > 1e-8 else 0.0
+            node_deltas.append(
+                NodeDelta(
+                    variable=col,
+                    label=self.variable_labels.get(col, col),
+                    before=round(before, 4),
+                    after=round(after, 4),
+                    delta=round(delta, 4),
+                    delta_pct=round(delta_pct, 2),
+                )
+            )
+
+        action_desc = ", ".join(
+            f"{spec.variable} ({spec.delta_pct:+.1f}%)" for spec in resolved_specs
+        )
+        explanation = (
+            f"Applying do({action_desc}) is predicted to shift {self.target_node} from "
+            f"{base_prob * 100:.1f}% to {do_prob * 100:.1f}% "
+            f"(Δ {reduction_abs * 100:+.1f} pp, {reduction_rel:+.1f}% relative)."
+        )
+
+        return SimulationResponse(
+            dataset_id=self.dataset_id,
+            interventions_applied=resolved_specs,
+            baseline_failure_prob=round(base_prob, 4),
+            intervened_failure_prob=round(do_prob, 4),
+            failure_reduction_abs=round(reduction_abs, 4),
+            failure_reduction_rel_pct=round(reduction_rel, 2),
+            confidence_low=round(conf_low, 4),
+            confidence_high=round(conf_high, 4),
+            identifiable=True,
+            node_deltas=node_deltas,
+            observed_trajectory=[
+                round(float(np.clip(step[self.target_node], 0.0, 1.0)), 4)
+                for step in baseline_rollout
+            ],
+            counterfactual_trajectory=[
+                round(float(np.clip(step[self.target_node], 0.0, 1.0)), 4)
+                for step in do_rollout
+            ],
+            explanation=explanation,
+        )
