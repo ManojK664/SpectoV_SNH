@@ -382,12 +382,64 @@ def classify_node_roles_and_effects(
     return updated_nodes, updated_edges
 
 
+def compute_graph_drift(
+    previous_graph: CausalGraphResponse,
+    current_graph: CausalGraphResponse,
+    drift_threshold: float = 0.22,
+) -> tuple[bool, float, str]:
+    """Quantify structural, edge-weight, and target-regime drift between two windows."""
+    prev_weights = {(e.source, e.target): e.weight for e in previous_graph.edges}
+    curr_weights = {(e.source, e.target): e.weight for e in current_graph.edges}
+
+    all_pairs = set(prev_weights) | set(curr_weights)
+    if not all_pairs:
+        return False, 0.0, "No causal edges present for drift comparison."
+
+    intersection = set(prev_weights) & set(curr_weights)
+    structural_jaccard_dist = 1.0 - (len(intersection) / len(all_pairs))
+
+    weight_diffs = [
+        abs(curr_weights.get(pair, 0.0) - prev_weights.get(pair, 0.0)) for pair in all_pairs
+    ]
+    mean_weight_shift = float(np.mean(weight_diffs))
+
+    prev_target = next(
+        (n.baseline_mean for n in previous_graph.nodes if n.name == previous_graph.target_node),
+        0.0,
+    )
+    curr_target = next(
+        (n.baseline_mean for n in current_graph.nodes if n.name == current_graph.target_node),
+        0.0,
+    )
+    regime_shift = abs(curr_target - prev_target)
+
+    drift_score = float(
+        np.clip(
+            0.45 * structural_jaccard_dist
+            + 0.35 * min(mean_weight_shift * 1.5, 1.0)
+            + 0.20 * min(regime_shift * 2.0, 1.0),
+            0.0,
+            1.0,
+        )
+    )
+    drift_detected = drift_score >= drift_threshold
+    added = len(set(curr_weights) - set(prev_weights))
+    removed = len(set(prev_weights) - set(curr_weights))
+    note = (
+        f"Drift score {drift_score:.2f} (+{added}/-{removed} edges, "
+        f"target shift {regime_shift:+.2f})."
+    )
+    return drift_detected, round(drift_score, 4), note
+
+
 def discover_causal_graph(
     dataset: SystemDataset,
     window_start: int | None = None,
     window_end: int | None = None,
     max_lag: int = 2,
     alpha: float = settings.significance_alpha,
+    previous_graph: CausalGraphResponse | None = None,
+    compare_baseline: bool = False,
 ) -> CausalGraphResponse:
     """Build an acyclic CausalGraphResponse with classified node roles and path effects."""
     prep = prepare_causal_inputs(dataset, window_start=window_start, window_end=window_end)
@@ -439,7 +491,7 @@ def discover_causal_graph(
     lagged_count = sum(1 for e in classified_edges if e.lag > 0)
     contemp_count = len(classified_edges) - lagged_count
 
-    return CausalGraphResponse(
+    graph = CausalGraphResponse(
         dataset_id=dataset.dataset_id,
         target_node=dataset.target_node,
         window_start=start_idx,
@@ -453,3 +505,88 @@ def discover_causal_graph(
             f"({lagged_count} lagged, {contemp_count} contemporaneous)."
         ),
     )
+
+    ref_graph = previous_graph
+    if ref_graph is None and compare_baseline and window_start is None and len(dataset.rows) >= 240:
+        mid = len(dataset.rows) // 2
+        ref_graph = discover_causal_graph(
+            dataset=dataset,
+            window_start=0,
+            window_end=mid,
+            max_lag=max_lag,
+            alpha=alpha,
+            compare_baseline=False,
+        )
+        recent_graph = discover_causal_graph(
+            dataset=dataset,
+            window_start=mid,
+            window_end=len(dataset.rows),
+            max_lag=max_lag,
+            alpha=alpha,
+            compare_baseline=False,
+        )
+        drift_detected, drift_score, drift_note = compute_graph_drift(ref_graph, recent_graph)
+        return graph.model_copy(
+            update={
+                "drift_detected": drift_detected,
+                "drift_score": drift_score,
+                "summary": f"{graph.summary} {drift_note}",
+            }
+        )
+
+    if ref_graph is not None:
+        drift_detected, drift_score, drift_note = compute_graph_drift(ref_graph, graph)
+        return graph.model_copy(
+            update={
+                "drift_detected": drift_detected,
+                "drift_score": drift_score,
+                "summary": f"{graph.summary} {drift_note}",
+            }
+        )
+
+    return graph
+
+
+def discover_dynamic_causal_timeline(
+    dataset: SystemDataset,
+    window_size: int = 160,
+    step_size: int = 80,
+    max_lag: int = 2,
+    alpha: float = settings.significance_alpha,
+) -> list[CausalGraphResponse]:
+    """Slide across telemetry history to track evolving causal graphs and regime drift."""
+    total_rows = len(dataset.rows)
+    if total_rows <= window_size or window_size < 30:
+        return [discover_causal_graph(dataset, max_lag=max_lag, alpha=alpha)]
+
+    timeline: list[CausalGraphResponse] = []
+    prev_graph: CausalGraphResponse | None = None
+
+    start = 0
+    while start + window_size <= total_rows:
+        end = start + window_size
+        current = discover_causal_graph(
+            dataset=dataset,
+            window_start=start,
+            window_end=end,
+            max_lag=max_lag,
+            alpha=alpha,
+            previous_graph=prev_graph,
+        )
+        timeline.append(current)
+        prev_graph = current
+        start += max(step_size, 20)
+
+    if timeline and timeline[-1].window_end < total_rows:
+        tail_start = max(0, total_rows - window_size)
+        tail_graph = discover_causal_graph(
+            dataset=dataset,
+            window_start=tail_start,
+            window_end=total_rows,
+            max_lag=max_lag,
+            alpha=alpha,
+            previous_graph=prev_graph,
+        )
+        timeline.append(tail_graph)
+
+    return timeline
