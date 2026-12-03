@@ -11,7 +11,13 @@ from causaltwin.causal.discovery import (
     partial_correlation_test,
     prune_and_discover_contemporaneous_edges,
 )
-from causaltwin.causal.explainer import BootstrapUncertainty, estimate_bootstrap_confidence
+from causaltwin.causal.explainer import (
+    BootstrapUncertainty,
+    IdentifiabilityReport,
+    build_causal_narrative,
+    check_backdoor_identifiability,
+    estimate_bootstrap_confidence,
+)
 from causaltwin.causal.optimizer import InterventionCandidate, InterventionOptimizer
 from causaltwin.causal.preprocessing import (
     PreparedTelemetry,
@@ -31,13 +37,16 @@ __all__ = [
     "BootstrapUncertainty",
     "CorrelationalBaseline",
     "CorrelationalFeatureRank",
+    "IdentifiabilityReport",
     "InterventionCandidate",
     "InterventionOptimizer",
     "ParentTerm",
     "PreparedTelemetry",
     "StructuralCausalModel",
     "StructuralEquation",
+    "build_causal_narrative",
     "build_lagged_feature_matrix",
+    "check_backdoor_identifiability",
     "check_stationarity_flags",
     "classify_node_roles_and_effects",
     "compute_graph_drift",

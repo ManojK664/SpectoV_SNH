@@ -6,6 +6,7 @@ from itertools import combinations
 import networkx as nx
 
 from causaltwin.causal.baseline import CorrelationalBaseline
+from causaltwin.causal.explainer import build_causal_narrative, estimate_bootstrap_confidence
 from causaltwin.causal.scm import StructuralCausalModel
 from causaltwin.config import settings
 from causaltwin.schemas.causal import (
@@ -308,12 +309,20 @@ class InterventionOptimizer:
                 for s in cand.interventions
             ]
             readable = " + ".join(action_parts)
-            ci_width = cand.confidence_interval[1] - cand.confidence_interval[0]
-            conf_score = round(float(max(0.5, min(0.99, 1.0 - 0.5 * ci_width))), 4)
-            explanation = (
-                f"{readable} reduces failure probability from {baseline_prob * 100:.1f}% "
-                f"to {cand.predicted_failure_prob * 100:.1f}% "
-                f"(Δ {-cand.failure_reduction_abs * 100:.1f} pp)."
+            sim = self.scm.intervene(cand.interventions, horizon_steps=horizon_steps)
+            unc = estimate_bootstrap_confidence(
+                self.dataset,
+                self.graph,
+                cand.interventions,
+                horizon_steps=horizon_steps,
+                n_bootstrap=14,
+                fitted_scm=self.scm,
+            )
+            explanation = build_causal_narrative(
+                graph=self.graph,
+                sim=sim,
+                uncertainty=unc,
+                pathway=cand.causal_pathway,
             )
             recommendations.append(
                 RecommendationItem(
@@ -324,8 +333,8 @@ class InterventionOptimizer:
                     failure_reduction_abs=cand.failure_reduction_abs,
                     failure_reduction_rel_pct=cand.failure_reduction_rel_pct,
                     normalized_cost=cand.normalized_cost,
-                    confidence_score=conf_score,
-                    confidence_interval=cand.confidence_interval,
+                    confidence_score=unc.confidence_score,
+                    confidence_interval=(unc.ci_low, unc.ci_high),
                     causal_pathway=cand.causal_pathway,
                     explanation=explanation,
                 )
