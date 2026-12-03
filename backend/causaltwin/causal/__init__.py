@@ -11,6 +11,7 @@ from causaltwin.causal.discovery import (
     partial_correlation_test,
     prune_and_discover_contemporaneous_edges,
 )
+from causaltwin.causal.explainer import BootstrapUncertainty, estimate_bootstrap_confidence
 from causaltwin.causal.optimizer import InterventionCandidate, InterventionOptimizer
 from causaltwin.causal.preprocessing import (
     PreparedTelemetry,
@@ -27,6 +28,7 @@ from causaltwin.causal.scm import (
 )
 
 __all__ = [
+    "BootstrapUncertainty",
     "CorrelationalBaseline",
     "CorrelationalFeatureRank",
     "InterventionCandidate",
@@ -43,6 +45,7 @@ __all__ = [
     "discover_causal_graph",
     "discover_dynamic_causal_timeline",
     "enforce_dag_acyclicity",
+    "estimate_bootstrap_confidence",
     "estimate_lagged_granger_edges",
     "partial_correlation_test",
     "prepare_causal_inputs",
