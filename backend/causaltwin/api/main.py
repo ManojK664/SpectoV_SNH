@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from causaltwin.api.routes import datasets_router
+from causaltwin.api.routes import causal_router, datasets_router
 from causaltwin.api.state import state_store
 from causaltwin.config import settings
 from causaltwin.data import list_scenarios
@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
     )
 
     application.include_router(datasets_router, prefix=settings.api_prefix)
+    application.include_router(causal_router, prefix=settings.api_prefix)
 
     @application.get("/health", tags=["system"])
     def health_check() -> dict[str, str | int]:
