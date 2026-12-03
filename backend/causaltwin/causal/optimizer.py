@@ -315,7 +315,7 @@ class InterventionOptimizer:
                 self.graph,
                 cand.interventions,
                 horizon_steps=horizon_steps,
-                n_bootstrap=14,
+                n_bootstrap=10,
                 fitted_scm=self.scm,
             )
             explanation = build_causal_narrative(

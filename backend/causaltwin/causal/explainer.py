@@ -71,7 +71,8 @@ def _residual_bootstrap_scm(
         else:
             boot_df.loc[boot_df.index[start_row:], node_name] = y_star
 
-    # Refit structural equations directly over the bootstrapped DataFrame
+    # Keep observed history_df anchored so baseline regime at anchor_idx is preserved;
+    # only the fitted structural weights/intercepts vary across bootstrap draws.
     boot_scm = StructuralCausalModel(ridge_alpha=base_scm.ridge_alpha)
     boot_scm.graph = base_scm.graph
     boot_scm.topo_order = base_scm.topo_order
@@ -79,18 +80,20 @@ def _residual_bootstrap_scm(
     boot_scm.dataset_id = base_scm.dataset_id
     boot_scm.target_node = base_scm.target_node
     boot_scm.variable_labels = base_scm.variable_labels
-    boot_scm.history_df = boot_df
+    boot_scm.history_df = base_scm.history_df
     boot_scm.equations = {}
 
     from sklearn.linear_model import Ridge
 
     for node_name in base_scm.topo_order:
         base_eq = base_scm.equations[node_name]
-        y_raw = boot_df[node_name].to_numpy(dtype=float)[start_row:]
-        y_space = _logit(y_raw) if base_eq.is_probability_target else y_raw
+        y_boot = boot_df[node_name].to_numpy(dtype=float)[start_row:]
+        y_boot_space = _logit(y_boot) if base_eq.is_probability_target else y_boot
+        y_orig = base_scm.history_df[node_name].to_numpy(dtype=float)[start_row:]
+        y_orig_space = _logit(y_orig) if base_eq.is_probability_target else y_orig
         if not base_eq.parents:
-            mean_val = float(np.mean(y_space))
-            residuals = y_space - mean_val
+            mean_val = float(np.mean(y_boot_space))
+            residuals = y_orig_space - mean_val
             boot_scm.equations[node_name] = type(base_eq)(
                 node=node_name,
                 parents=[],
@@ -111,10 +114,18 @@ def _residual_bootstrap_scm(
         col_stds = np.std(x_mat, axis=0)
         safe_stds = np.where(col_stds > 1e-8, col_stds, 1.0)
         reg = Ridge(alpha=base_scm.ridge_alpha, fit_intercept=True)
-        reg.fit(x_mat / safe_stds, y_space)
+        reg.fit(x_mat / safe_stds, y_boot_space)
         weights = (reg.coef_ / safe_stds).astype(float).tolist()
         intercept = float(reg.intercept_)
-        residuals = y_space - (intercept + x_mat @ np.asarray(weights, dtype=float))
+        x_orig = np.column_stack(
+            [
+                base_scm.history_df[t.variable].to_numpy(dtype=float)[
+                    start_row - t.lag : len(base_scm.history_df) - t.lag
+                ]
+                for t in base_eq.parents
+            ]
+        )
+        residuals = y_orig_space - (intercept + x_orig @ np.asarray(weights, dtype=float))
         boot_scm.equations[node_name] = type(base_eq)(
             node=node_name,
             parents=base_eq.parents,
