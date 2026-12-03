@@ -1,6 +1,7 @@
 """Constrained optimization for minimum-cost failure mitigation interventions."""
 
 from dataclasses import dataclass
+from itertools import combinations
 
 import networkx as nx
 
@@ -172,16 +173,135 @@ class InterventionOptimizer:
         )
         return candidates
 
+    def search_multi_interventions(
+        self,
+        horizon_steps: int = 25,
+        fractions: tuple[float, ...] = (0.25, 0.45, 0.65),
+    ) -> list[InterventionCandidate]:
+        """Search sparse dual-knob interventions that jointly achieve lower total cost."""
+        ctrl_vars = self._controllable_causal_vars()
+        if len(ctrl_vars) < 2:
+            return []
+
+        node_map = {n.name: n for n in self.graph.nodes}
+        candidates: list[InterventionCandidate] = []
+
+        for var_a, var_b in combinations(ctrl_vars, 2):
+            cur_a = float(self.current_row[var_a.name])
+            cur_b = float(self.current_row[var_b.name])
+            span_a = self.spans.get(var_a.name, 1.0)
+            span_b = self.spans.get(var_b.name, 1.0)
+
+            end_a = (
+                (var_a.min_bound if var_a.min_bound is not None else cur_a - 0.5 * span_a)
+                if node_map[var_a.name].causal_effect_on_target > 0
+                else (var_a.max_bound if var_a.max_bound is not None else cur_a + 0.5 * span_a)
+            )
+            end_b = (
+                (var_b.min_bound if var_b.min_bound is not None else cur_b - 0.5 * span_b)
+                if node_map[var_b.name].causal_effect_on_target > 0
+                else (var_b.max_bound if var_b.max_bound is not None else cur_b + 0.5 * span_b)
+            )
+
+            best_pair: InterventionCandidate | None = None
+            for fa in fractions:
+                for fb in fractions:
+                    val_a = self._clamp_to_bounds(var_a, cur_a + fa * (end_a - cur_a))
+                    val_b = self._clamp_to_bounds(var_b, cur_b + fb * (end_b - cur_b))
+                    cost = _normalized_delta_cost(
+                        var_a, cur_a, val_a, span_a
+                    ) + _normalized_delta_cost(var_b, cur_b, val_b, span_b)
+
+                    specs = [
+                        InterventionSpec(variable=var_a.name, target_value=round(val_a, 4)),
+                        InterventionSpec(variable=var_b.name, target_value=round(val_b, 4)),
+                    ]
+                    sim = self.scm.intervene(specs, horizon_steps=horizon_steps)
+                    if sim.failure_reduction_abs <= 0.02:
+                        continue
+
+                    cand = InterventionCandidate(
+                        interventions=sim.interventions_applied,
+                        predicted_failure_prob=sim.intervened_failure_prob,
+                        failure_reduction_abs=sim.failure_reduction_abs,
+                        failure_reduction_rel_pct=sim.failure_reduction_rel_pct,
+                        normalized_cost=round(cost, 4),
+                        confidence_interval=(sim.confidence_low, sim.confidence_high),
+                        causal_pathway=_shortest_causal_pathway(
+                            self.graph, var_a.name, self.dataset.target_node
+                        ),
+                        meets_threshold=sim.intervened_failure_prob <= self.target_threshold,
+                    )
+                    if best_pair is None or (
+                        (cand.meets_threshold and not best_pair.meets_threshold)
+                        or (
+                            cand.meets_threshold == best_pair.meets_threshold
+                            and cand.normalized_cost < best_pair.normalized_cost
+                        )
+                    ):
+                        best_pair = cand
+
+            if best_pair is not None:
+                candidates.append(best_pair)
+
+        return candidates
+
+    @staticmethod
+    def pareto_rank(candidates: list[InterventionCandidate]) -> list[InterventionCandidate]:
+        """Keep non-dominated Pareto-efficient candidates ordered by threshold & cost."""
+        pareto: list[InterventionCandidate] = []
+        for idx, cand in enumerate(candidates):
+            dominated = False
+            for jdx, other in enumerate(candidates):
+                if idx == jdx:
+                    continue
+                if (
+                    other.normalized_cost <= cand.normalized_cost
+                    and other.failure_reduction_abs >= cand.failure_reduction_abs
+                    and (
+                        other.normalized_cost < cand.normalized_cost
+                        or other.failure_reduction_abs > cand.failure_reduction_abs
+                    )
+                ):
+                    dominated = True
+                    break
+            if not dominated:
+                pareto.append(cand)
+
+        pareto.sort(
+            key=lambda c: (
+                not c.meets_threshold,
+                c.normalized_cost,
+                -c.failure_reduction_abs,
+            )
+        )
+        return pareto
+
     def recommend(self, horizon_steps: int = 25, top_k: int = 4) -> RecommendationResponse:
-        """Build ranked minimum-cost recommendations with correlation-vs-causal proof."""
-        singles = self.search_single_interventions(horizon_steps=horizon_steps)[:top_k]
+        """Build Pareto-ranked minimum-cost recommendations with correlation-vs-causal proof."""
+        singles = self.search_single_interventions(horizon_steps=horizon_steps)
+        multis = self.search_multi_interventions(horizon_steps=horizon_steps)
+        combined = self.pareto_rank([*singles, *multis])
+        if len(combined) < min(top_k, len(singles) + len(multis)):
+            seen = {
+                tuple((s.variable, s.target_value) for s in c.interventions) for c in combined
+            }
+            for extra in [*singles, *multis]:
+                sig = tuple((s.variable, s.target_value) for s in extra.interventions)
+                if sig not in seen:
+                    combined.append(extra)
+                    seen.add(sig)
+        top_candidates = combined[:top_k]
+
         baseline_prob = float(self.dataset.rows[-1].failure_prob or 0.0)
-        if singles:
-            probe = self.scm.intervene(singles[0].interventions, horizon_steps=horizon_steps)
+        if top_candidates:
+            probe = self.scm.intervene(
+                top_candidates[0].interventions, horizon_steps=horizon_steps
+            )
             baseline_prob = probe.baseline_failure_prob
 
         recommendations: list[RecommendationItem] = []
-        for idx, cand in enumerate(singles, start=1):
+        for idx, cand in enumerate(top_candidates, start=1):
             action_parts = [
                 f"{self.var_meta[s.variable].label} {s.delta_pct:+.1f}% "
                 f"(to {s.target_value:.2f} {self.var_meta[s.variable].unit})".strip()
