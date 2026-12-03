@@ -1,4 +1,4 @@
-"""Causal discovery, structural causal modeling, and baseline comparison modules."""
+"""Causal discovery, structural causal modeling, optimization, and baseline modules."""
 
 from causaltwin.causal.baseline import CorrelationalBaseline, CorrelationalFeatureRank
 from causaltwin.causal.discovery import (
@@ -11,6 +11,7 @@ from causaltwin.causal.discovery import (
     partial_correlation_test,
     prune_and_discover_contemporaneous_edges,
 )
+from causaltwin.causal.optimizer import InterventionCandidate, InterventionOptimizer
 from causaltwin.causal.preprocessing import (
     PreparedTelemetry,
     build_lagged_feature_matrix,
@@ -28,6 +29,8 @@ from causaltwin.causal.scm import (
 __all__ = [
     "CorrelationalBaseline",
     "CorrelationalFeatureRank",
+    "InterventionCandidate",
+    "InterventionOptimizer",
     "ParentTerm",
     "PreparedTelemetry",
     "StructuralCausalModel",
