@@ -1,11 +1,17 @@
 import { useMemo, useState } from "react";
-import type { EventRecord, TelemetryRow, VariableMetadata } from "../types/causal";
+import type {
+  EventRecord,
+  SimulationResponse,
+  TelemetryRow,
+  VariableMetadata,
+} from "../types/causal";
 
 interface TelemetryStreamChartProps {
   rows: TelemetryRow[];
   events: EventRecord[];
   variables: VariableMetadata[];
   selectedNode: string | null;
+  simulation?: SimulationResponse | null;
 }
 
 function buildPolyline(
@@ -19,6 +25,7 @@ export function TelemetryStreamChart({
   events,
   variables,
   selectedNode,
+  simulation = null,
 }: TelemetryStreamChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -48,6 +55,18 @@ export function TelemetryStreamChart({
       x: toX(i),
       y: toY(r.failure_prob ?? 0),
     }));
+
+    let counterfactualPoints: { x: number; y: number }[] = [];
+    let cfStartOffset = 0;
+    if (simulation && simulation.counterfactual_trajectory.length > 0) {
+      const cf = simulation.counterfactual_trajectory;
+      cfStartOffset = Math.max(0, rows.length - cf.length);
+      const sliced = cf.slice(cf.length - (rows.length - cfStartOffset));
+      counterfactualPoints = sliced.map((val, offset) => ({
+        x: toX(cfStartOffset + offset),
+        y: toY(val),
+      }));
+    }
 
     let sensorPoints: { x: number; y: number }[] = [];
     if (selectedMeta && selectedMeta.name !== "failure_prob") {
@@ -83,10 +102,12 @@ export function TelemetryStreamChart({
       toX,
       toY,
       riskPoints,
+      counterfactualPoints,
+      cfStartOffset,
       sensorPoints,
       eventMarkers,
     };
-  }, [rows, events, selectedMeta]);
+  }, [rows, events, selectedMeta, simulation]);
 
   if (!chart || rows.length === 0) {
     return (
@@ -128,6 +149,12 @@ export function TelemetryStreamChart({
             <span className="h-0.5 w-4 bg-rose-400" />
             Observed Failure Risk
           </span>
+          {chart.counterfactualPoints.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+              <span className="h-0.5 w-4 border-t-2 border-dashed border-emerald-400" />
+              What-If Counterfactual
+            </span>
+          )}
           {selectedMeta && (
             <span className="inline-flex items-center gap-1.5 text-cyan-300">
               <span className="h-0.5 w-4 bg-cyan-400" />
@@ -249,6 +276,16 @@ export function TelemetryStreamChart({
             strokeWidth={2.3}
             points={buildPolyline(chart.riskPoints)}
           />
+
+          {chart.counterfactualPoints.length > 1 && (
+            <polyline
+              fill="none"
+              stroke="#34d399"
+              strokeWidth={2.6}
+              strokeDasharray="6 4"
+              points={buildPolyline(chart.counterfactualPoints)}
+            />
+          )}
 
           {hoverIdx !== null && chart.riskPoints[hoverIdx] && (
             <g>
