@@ -42,7 +42,7 @@ When a shared confounder (such as an order demand surge or traffic spike) drives
 
 ```text
 SpectoV_SNH/
-├── .github/workflows/ci.yml     # Automated lint + test pipeline
+├── .github/workflows/ci.yml     # Automated backend & frontend CI pipeline
 ├── backend/
 │   ├── pyproject.toml           # uv / PEP 621 project configuration
 │   ├── causaltwin/
@@ -51,7 +51,9 @@ SpectoV_SNH/
 │   │   ├── causal/              # Discovery, SCM, counterfactuals, optimizer & explainer
 │   │   └── api/                 # FastAPI REST + WebSocket/SSE digital twin service
 │   └── tests/                   # Schema, divergence, discovery, SCM, optimizer & E2E tests
+├── frontend/                    # React + TypeScript + Vite + Tailwind dashboard
 ├── docs/
+│   ├── architecture.md          # End-to-end system & UI architecture
 │   └── math_formulation.md      # SCM, do()-calculus & counterfactual equations
 ├── LICENSE
 └── README.md
@@ -59,15 +61,18 @@ SpectoV_SNH/
 
 ---
 
-## Quickstart (Backend API)
+## Quickstart (Full Stack)
 
 ```bash
+# 1. Start the FastAPI backend (Swagger UI at http://127.0.0.1:8000/docs)
 cd backend
 uv sync
-uv run pytest -v
-
-# Start the live FastAPI server (Swagger UI at http://127.0.0.1:8000/docs)
 uv run uvicorn causaltwin.api:app --reload --port 8000
+
+# 2. Start the React dashboard (http://localhost:5173)
+cd ../frontend
+npm install
+npm run dev
 ```
 
 ---
@@ -77,6 +82,6 @@ uv run uvicorn causaltwin.api:app --reload --port 8000
 - [x] **Day 1 (Dec 1):** Repository foundation, Pydantic v2 schemas, multi-domain SCM ground-truth simulators, heterogeneous stream alignment, CSV/JSON ingestion, divergence tests, CI workflow.
 - [x] **Day 2 (Dec 2):** Lagged + contemporaneous causal graph discovery, dynamic drift detection, correlational baseline comparison, SCM `do()`-simulator, counterfactual engine, oracle alignment tests, math formulation docs.
 - [x] **Day 3 (Dec 3):** Minimum-cost Pareto intervention optimizer, residual bootstrap confidence & backdoor identifiability layer, FastAPI REST & WebSocket/SSE backend, full API E2E test suite.
-- [ ] **Day 4 (Dec 4):** Interactive React + TypeScript Causal DAG dashboard & live telemetry viewer.
+- [x] **Day 4 (Dec 4):** React + TypeScript + Tailwind Digital Twin UI, interactive Causal DAG with `do()`-surgery highlights, telemetry & counterfactual overlay, window scrubber, node inspector, frontend CI, and architecture docs.
 - [ ] **Day 5 (Dec 5):** What-If simulator controls, Correlation-vs-Causation comparison card, benchmark suite (`SHD`, `F1`, `Regret`).
 - [ ] **Day 6 (Dec 6):** End-to-end polish, screenshots, clean-room verification, and `v1.0.0` release.
