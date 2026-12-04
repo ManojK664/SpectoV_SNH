@@ -48,8 +48,9 @@ SpectoV_SNH/
 │   ├── causaltwin/
 │   │   ├── schemas/             # Pydantic v2 telemetry & causal contracts
 │   │   ├── data/                # Ground-truth SCM simulators & heterogeneous ingestion
-│   │   └── causal/              # Lagged + CI discovery, baseline, SCM & counterfactuals
-│   └── tests/                   # Schema, divergence, discovery & SCM oracle tests
+│   │   ├── causal/              # Discovery, SCM, counterfactuals, optimizer & explainer
+│   │   └── api/                 # FastAPI REST + WebSocket/SSE digital twin service
+│   └── tests/                   # Schema, divergence, discovery, SCM, optimizer & E2E tests
 ├── docs/
 │   └── math_formulation.md      # SCM, do()-calculus & counterfactual equations
 ├── LICENSE
@@ -58,12 +59,15 @@ SpectoV_SNH/
 
 ---
 
-## Quickstart (Backend)
+## Quickstart (Backend API)
 
 ```bash
 cd backend
 uv sync
 uv run pytest -v
+
+# Start the live FastAPI server (Swagger UI at http://127.0.0.1:8000/docs)
+uv run uvicorn causaltwin.api:app --reload --port 8000
 ```
 
 ---
@@ -72,7 +76,7 @@ uv run pytest -v
 
 - [x] **Day 1 (Dec 1):** Repository foundation, Pydantic v2 schemas, multi-domain SCM ground-truth simulators, heterogeneous stream alignment, CSV/JSON ingestion, divergence tests, CI workflow.
 - [x] **Day 2 (Dec 2):** Lagged + contemporaneous causal graph discovery, dynamic drift detection, correlational baseline comparison, SCM `do()`-simulator, counterfactual engine, oracle alignment tests, math formulation docs.
-- [ ] **Day 3 (Dec 3):** Minimum-cost intervention optimizer, bootstrap confidence layer, FastAPI REST & WebSocket endpoints.
+- [x] **Day 3 (Dec 3):** Minimum-cost Pareto intervention optimizer, residual bootstrap confidence & backdoor identifiability layer, FastAPI REST & WebSocket/SSE backend, full API E2E test suite.
 - [ ] **Day 4 (Dec 4):** Interactive React + TypeScript Causal DAG dashboard & live telemetry viewer.
 - [ ] **Day 5 (Dec 5):** What-If simulator controls, Correlation-vs-Causation comparison card, benchmark suite (`SHD`, `F1`, `Regret`).
 - [ ] **Day 6 (Dec 6):** End-to-end polish, screenshots, clean-room verification, and `v1.0.0` release.
