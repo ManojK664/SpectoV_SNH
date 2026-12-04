@@ -1,9 +1,16 @@
 import { useMemo } from "react";
-import type { CausalEdge, CausalGraphResponse, CausalNode, NodeRole } from "../types/causal";
+import type {
+  CausalEdge,
+  CausalGraphResponse,
+  CausalNode,
+  NodeRole,
+  SimulationResponse,
+} from "../types/causal";
 
 interface CausalGraphCanvasProps {
   graph: CausalGraphResponse | null;
   selectedNode: string | null;
+  simulation?: SimulationResponse | null;
   onSelectNode: (name: string) => void;
 }
 
@@ -109,12 +116,41 @@ function computeLayeredPositions(
 export function CausalGraphCanvas({
   graph,
   selectedNode,
+  simulation = null,
   onSelectNode,
 }: CausalGraphCanvasProps) {
   const positions = useMemo(() => {
     if (!graph) return {};
     return computeLayeredPositions(graph.nodes, graph.edges, graph.target_node);
   }, [graph]);
+
+  const { intervenedSet, downstreamEdges, deltaMap } = useMemo(() => {
+    const intSet = new Set(simulation?.interventions_applied.map((i) => i.variable) ?? []);
+    const downEdges = new Set<string>();
+    const dMap: Record<string, number> = {};
+
+    for (const d of simulation?.node_deltas ?? []) {
+      dMap[d.variable] = d.delta_pct;
+    }
+
+    if (graph && intSet.size > 0) {
+      const queue = [...intSet];
+      const visited = new Set(intSet);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const edge of graph.edges) {
+          if (edge.source === cur) {
+            downEdges.add(`${edge.source}->${edge.target}`);
+            if (!visited.has(edge.target)) {
+              visited.add(edge.target);
+              queue.push(edge.target);
+            }
+          }
+        }
+      }
+    }
+    return { intervenedSet: intSet, downstreamEdges: downEdges, deltaMap: dMap };
+  }, [graph, simulation]);
 
   if (!graph) {
     return (
@@ -195,35 +231,60 @@ export function CausalGraphCanvas({
             const curveOffset = Math.abs(p1.y - p2.y) < 20 ? -24 : 0;
             const pathD = `M ${startX} ${p1.y} C ${midX} ${p1.y + curveOffset}, ${midX} ${p2.y + curveOffset}, ${endX} ${p2.y}`;
 
+            const edgeKey = `${edge.source}->${edge.target}`;
+            const isCutBySurgery = intervenedSet.has(edge.target);
+            const isActiveCascade = !isCutBySurgery && downstreamEdges.has(edgeKey);
             const isPositive = edge.weight >= 0;
-            const strokeColor = isPositive ? "#38bdf8" : "#fb923c";
+            const strokeColor = isCutBySurgery
+              ? "#f43f5e"
+              : isActiveCascade
+                ? "#34d399"
+                : isPositive
+                  ? "#38bdf8"
+                  : "#fb923c";
             const isHighlighted =
+              isCutBySurgery ||
+              isActiveCascade ||
               selectedNode === null ||
               edge.source === selectedNode ||
               edge.target === selectedNode;
-            const strokeW = Math.min(3.5, 1.2 + Math.abs(edge.weight) * 2.4);
+            const strokeW = isActiveCascade
+              ? 3.2
+              : Math.min(3.5, 1.2 + Math.abs(edge.weight) * 2.4);
 
             const labelX = midX;
             const labelY = (p1.y + p2.y) / 2 + curveOffset * 0.65;
 
             return (
-              <g key={`${edge.source}->${edge.target}`} opacity={isHighlighted ? 0.92 : 0.22}>
+              <g
+                key={edgeKey}
+                opacity={isCutBySurgery ? 0.6 : isHighlighted ? 0.94 : 0.2}
+              >
                 <path
                   d={pathD}
                   fill="none"
                   stroke={strokeColor}
                   strokeWidth={strokeW}
-                  strokeDasharray={edge.lag > 0 ? "6 4" : undefined}
+                  strokeDasharray={
+                    isCutBySurgery
+                      ? "3 4"
+                      : isActiveCascade
+                        ? "8 4"
+                        : edge.lag > 0
+                          ? "6 4"
+                          : undefined
+                  }
+                  className={isActiveCascade ? "animate-causal-flow" : undefined}
                   markerEnd={isPositive ? "url(#arrow-pos)" : "url(#arrow-neg)"}
                 />
                 <rect
-                  x={labelX - 28}
+                  x={labelX - 30}
                   y={labelY - 9}
-                  width={56}
+                  width={60}
                   height={16}
                   rx={4}
                   fill="#020617"
-                  stroke="#1e293b"
+                  stroke={isCutBySurgery ? "#f43f5e88" : "#1e293b"}
                 />
                 <text
                   x={labelX}
@@ -233,9 +294,11 @@ export function CausalGraphCanvas({
                   fill={strokeColor}
                   fontFamily="monospace"
                 >
-                  {edge.weight >= 0 ? "+" : ""}
-                  {edge.weight.toFixed(2)}
-                  {edge.lag > 0 ? ` L${edge.lag}` : ""}
+                  {isCutBySurgery
+                    ? "CUT do()"
+                    : `${edge.weight >= 0 ? "+" : ""}${edge.weight.toFixed(2)}${
+                        edge.lag > 0 ? ` L${edge.lag}` : ""
+                      }`}
                 </text>
               </g>
             );
@@ -246,6 +309,8 @@ export function CausalGraphCanvas({
             if (!pos) return null;
             const style = ROLE_STYLES[node.role];
             const isSelected = selectedNode === node.name;
+            const isIntervened = intervenedSet.has(node.name);
+            const nodeDeltaPct = deltaMap[node.name];
             const formattedVal =
               node.role === "target"
                 ? `${(node.current_value * 100).toFixed(1)}%`
@@ -263,19 +328,21 @@ export function CausalGraphCanvas({
                   height={nodeH}
                   rx={12}
                   fill={style.fill}
-                  stroke={isSelected ? "#ffffff" : style.border}
-                  strokeWidth={isSelected ? 2.4 : 1.5}
+                  stroke={isIntervened ? "#34d399" : isSelected ? "#ffffff" : style.border}
+                  strokeWidth={isIntervened || isSelected ? 2.4 : 1.5}
                   strokeDasharray={node.role === "spurious_proxy" ? "5 3" : undefined}
                 />
                 <text x={10} y={17} fontSize="9" fontWeight="700" fill={style.badgeText}>
-                  {style.label}
+                  {isIntervened ? "do() INTERVENED" : style.label}
                 </text>
                 <text x={10} y={35} fontSize="12" fontWeight="600" fill="#f8fafc">
                   {node.label.length > 21 ? `${node.label.slice(0, 19)}…` : node.label}
                 </text>
                 <text x={10} y={53} fontSize="10" fill="#cbd5e1" fontFamily="monospace">
-                  {formattedVal} · r={node.correlation_with_target >= 0 ? "+" : ""}
-                  {node.correlation_with_target.toFixed(2)}
+                  {formattedVal}
+                  {nodeDeltaPct !== undefined && Math.abs(nodeDeltaPct) >= 0.1
+                    ? ` (${nodeDeltaPct >= 0 ? "+" : ""}${nodeDeltaPct.toFixed(1)}%)`
+                    : ` · r=${node.correlation_with_target >= 0 ? "+" : ""}${node.correlation_with_target.toFixed(2)}`}
                 </text>
               </g>
             );
