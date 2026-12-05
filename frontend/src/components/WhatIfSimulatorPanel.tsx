@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Play, RotateCcw, Sliders } from "lucide-react";
+import { DownstreamCascadeTable } from "./DownstreamCascadeTable";
 import type {
   CausalGraphResponse,
   InterventionSpec,
@@ -213,15 +214,18 @@ export function WhatIfSimulatorPanel({
       </div>
 
       {simulation && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1">
-          <div className="flex items-center justify-between font-semibold">
-            <span className="text-emerald-200">Predicted Outcome</span>
-            <span className="font-mono text-emerald-300">
-              {(simulation.baseline_failure_prob * 100).toFixed(1)}% →{" "}
-              {(simulation.intervened_failure_prob * 100).toFixed(1)}%
-            </span>
+        <div className="space-y-3">
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1">
+            <div className="flex items-center justify-between font-semibold">
+              <span className="text-emerald-200">Predicted Outcome</span>
+              <span className="font-mono text-emerald-300">
+                {(simulation.baseline_failure_prob * 100).toFixed(1)}% →{" "}
+                {(simulation.intervened_failure_prob * 100).toFixed(1)}%
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-200">{simulation.explanation}</p>
           </div>
-          <p className="text-[11px] text-slate-200">{simulation.explanation}</p>
+          <DownstreamCascadeTable simulation={simulation} />
         </div>
       )}
     </section>
