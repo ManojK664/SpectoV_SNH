@@ -1,16 +1,28 @@
 import { useState } from "react";
 import { CausalGraphCanvas } from "./components/CausalGraphCanvas";
 import { CausalWindowScrubber } from "./components/CausalWindowScrubber";
+import { CorrelationVsCausalCard } from "./components/CorrelationVsCausalCard";
 import { CsvUploadModal } from "./components/CsvUploadModal";
 import { DomainSwitcherHeader } from "./components/DomainSwitcherHeader";
+import { ExplanationLayerPanel } from "./components/ExplanationLayerPanel";
+import { InterventionRecommender } from "./components/InterventionRecommender";
+import { LiveStreamPanel } from "./components/LiveStreamPanel";
 import { NodeInspectorDrawer } from "./components/NodeInspectorDrawer";
 import { StatusOverviewBar } from "./components/StatusOverviewBar";
 import { TelemetryStreamChart } from "./components/TelemetryStreamChart";
+import { WhatIfSimulatorPanel } from "./components/WhatIfSimulatorPanel";
 import { useCausalTwin } from "./hooks/useCausalTwin";
+import type { InterventionSpec } from "./types/causal";
 
 export default function App() {
   const twin = useCausalTwin("smart_manufacturing");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [simPreset, setSimPreset] = useState<InterventionSpec[] | null>(null);
+
+  function handleApplyRecommendation(interventions: InterventionSpec[]) {
+    setSimPreset(interventions);
+    void twin.runSimulation(interventions, "intervene");
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -18,7 +30,10 @@ export default function App() {
         presets={twin.presets}
         activeDatasetId={twin.activeDatasetId}
         loading={twin.loading}
-        onSelectDataset={(id) => void twin.selectDataset(id)}
+        onSelectDataset={(id) => {
+          setSimPreset(null);
+          void twin.selectDataset(id);
+        }}
         onOpenUpload={() => setUploadOpen(true)}
       />
 
@@ -58,9 +73,38 @@ export default function App() {
               selectedNode={twin.selectedNode}
               simulation={twin.simulation}
             />
+
+            <CorrelationVsCausalCard recommendations={twin.recommendations} />
+
+            <ExplanationLayerPanel
+              graph={twin.graph}
+              recommendations={twin.recommendations}
+              simulation={twin.simulation}
+              sampleCount={twin.detail?.summary.num_rows ?? 0}
+            />
           </div>
 
           <div className="space-y-5 lg:col-span-4">
+            <WhatIfSimulatorPanel
+              graph={twin.graph}
+              variables={twin.detail?.summary.variables ?? []}
+              simulation={twin.simulation}
+              simulating={twin.simulating}
+              onSimulate={twin.runSimulation}
+              onReset={() => {
+                setSimPreset(null);
+                twin.clearSimulation();
+              }}
+              externalPreset={simPreset}
+            />
+
+            <InterventionRecommender
+              recommendations={twin.recommendations}
+              onApply={handleApplyRecommendation}
+            />
+
+            <LiveStreamPanel datasetId={twin.activeDatasetId} />
+
             <NodeInspectorDrawer
               datasetId={twin.activeDatasetId}
               graph={twin.graph}
