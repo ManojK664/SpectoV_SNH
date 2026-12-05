@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BenchmarkView } from "./components/BenchmarkView";
 import { CausalGraphCanvas } from "./components/CausalGraphCanvas";
 import { CausalWindowScrubber } from "./components/CausalWindowScrubber";
@@ -16,10 +16,30 @@ import { useCausalTwin } from "./hooks/useCausalTwin";
 import type { InterventionSpec } from "./types/causal";
 
 export default function App() {
-  const twin = useCausalTwin("smart_manufacturing");
+  const params = new URLSearchParams(window.location.search);
+  const initialDataset = params.get("dataset") || "smart_manufacturing";
+  const initialTab = params.get("tab") === "benchmarks" ? "benchmarks" : "twin";
+  const autoSim = params.get("autoSim") === "1";
+
+  const twin = useCausalTwin(initialDataset);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<"twin" | "benchmarks">("twin");
+  const [activeTab, setActiveTab] = useState<"twin" | "benchmarks">(initialTab);
   const [simPreset, setSimPreset] = useState<InterventionSpec[] | null>(null);
+  const autoAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      autoSim &&
+      !autoAppliedRef.current &&
+      twin.recommendations &&
+      twin.recommendations.recommendations.length > 0
+    ) {
+      autoAppliedRef.current = true;
+      const topSpecs = twin.recommendations.recommendations[0].interventions;
+      setSimPreset(topSpecs);
+      void twin.runSimulation(topSpecs, "intervene");
+    }
+  }, [autoSim, twin]);
 
   function handleApplyRecommendation(interventions: InterventionSpec[]) {
     setSimPreset(interventions);
