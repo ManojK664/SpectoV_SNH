@@ -9,7 +9,6 @@ from causaltwin.api.state import state_store
 from causaltwin.causal import (
     check_backdoor_identifiability,
     discover_causal_graph,
-    discover_dynamic_causal_timeline,
 )
 from causaltwin.config import settings
 from causaltwin.schemas import CausalGraphResponse
@@ -96,9 +95,8 @@ def get_causal_timeline(
 ) -> list[CausalGraphResponse]:
     """Return sliding-window causal graphs tracking edge weights and regime drift."""
     try:
-        entry = state_store.ensure_preset_loaded(dataset_id)
-        return discover_dynamic_causal_timeline(
-            entry.dataset,
+        return state_store.get_or_timeline(
+            dataset_id=dataset_id,
             window_size=window_size,
             step_size=step_size,
             max_lag=max_lag,

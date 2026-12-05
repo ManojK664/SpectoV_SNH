@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import networkx as nx
 import numpy as np
 
-from causaltwin.causal.scm import StructuralCausalModel, _logit, _sigmoid
+from causaltwin.causal.scm import StructuralCausalModel, _logit
 from causaltwin.config import settings
 from causaltwin.schemas.causal import (
     CausalGraphResponse,
@@ -41,38 +41,88 @@ class BootstrapUncertainty:
     n_bootstrap: int
 
 
-def _residual_bootstrap_scm(
-    base_scm: StructuralCausalModel,
-    rng: np.random.Generator,
-) -> StructuralCausalModel:
-    """Refit SCM structural equations via empirical residual resampling."""
-    boot_df = base_scm.history_df.copy()
+@dataclass(frozen=True)
+class _NodeBootstrapSolver:
+    """Precomputed closed-form Ridge projection for fast bootstrap refitting."""
+
+    node: str
+    parents: list[tuple[str, int]]
+    x_orig: np.ndarray
+    x_mean: np.ndarray
+    proj_matrix: np.ndarray
+    y_orig_space: np.ndarray
+    base_y_hat: np.ndarray
+    residuals: np.ndarray
+    is_probability_target: bool
+
+
+def _build_bootstrap_solvers(base_scm: StructuralCausalModel) -> list[_NodeBootstrapSolver]:
+    """Precompute Ridge linear solvers once before running bootstrap iterations."""
+    df = base_scm.history_df
     start_row = base_scm.max_lag
+    solvers: list[_NodeBootstrapSolver] = []
 
     for node_name in base_scm.topo_order:
         eq = base_scm.equations[node_name]
-        if len(eq.residuals) == 0:
-            continue
-        sampled_u = rng.choice(eq.residuals, size=len(eq.residuals), replace=True)
-        if not eq.parents:
-            y_star = eq.intercept + sampled_u
-        else:
-            x_cols = [
-                boot_df[t.variable].to_numpy(dtype=float)[start_row - t.lag : len(boot_df) - t.lag]
-                for t in eq.parents
-            ]
-            x_mat = np.column_stack(x_cols)
-            y_star = eq.intercept + x_mat @ np.asarray(eq.weights, dtype=float) + sampled_u
+        y_orig = df[node_name].to_numpy(dtype=float)[start_row:]
+        y_orig_space = _logit(y_orig) if eq.is_probability_target else y_orig
+        parent_refs = [(t.variable, t.lag) for t in eq.parents]
 
-        if eq.is_probability_target:
-            boot_df.loc[boot_df.index[start_row:], node_name] = np.clip(
-                _sigmoid(y_star), 1e-4, 1.0 - 1e-4
+        if not parent_refs:
+            base_hat = np.full(len(y_orig_space), eq.intercept, dtype=float)
+            solvers.append(
+                _NodeBootstrapSolver(
+                    node=node_name,
+                    parents=[],
+                    x_orig=np.empty((len(y_orig_space), 0), dtype=float),
+                    x_mean=np.empty(0, dtype=float),
+                    proj_matrix=np.empty((0, len(y_orig_space)), dtype=float),
+                    y_orig_space=y_orig_space,
+                    base_y_hat=base_hat,
+                    residuals=eq.residuals,
+                    is_probability_target=eq.is_probability_target,
+                )
             )
-        else:
-            boot_df.loc[boot_df.index[start_row:], node_name] = y_star
+            continue
 
-    # Keep observed history_df anchored so baseline regime at anchor_idx is preserved;
-    # only the fitted structural weights/intercepts vary across bootstrap draws.
+        x_orig = np.column_stack(
+            [
+                df[var].to_numpy(dtype=float)[start_row - lag : len(df) - lag]
+                for var, lag in parent_refs
+            ]
+        )
+        x_mean = np.mean(x_orig, axis=0)
+        col_stds = np.std(x_orig, axis=0)
+        safe_stds = np.where(col_stds > 1e-8, col_stds, 1.0)
+        x_scaled = (x_orig - x_mean) / safe_stds
+        n_feat = x_scaled.shape[1]
+        gram = x_scaled.T @ x_scaled + base_scm.ridge_alpha * np.eye(n_feat)
+        proj_scaled = np.linalg.solve(gram, x_scaled.T)
+        proj_raw = proj_scaled / safe_stds[:, None]
+        base_hat = eq.intercept + x_orig @ np.asarray(eq.weights, dtype=float)
+
+        solvers.append(
+            _NodeBootstrapSolver(
+                node=node_name,
+                parents=parent_refs,
+                x_orig=x_orig,
+                x_mean=x_mean,
+                proj_matrix=proj_raw,
+                y_orig_space=y_orig_space,
+                base_y_hat=base_hat,
+                residuals=eq.residuals,
+                is_probability_target=eq.is_probability_target,
+            )
+        )
+    return solvers
+
+
+def _fast_residual_bootstrap_scm(
+    base_scm: StructuralCausalModel,
+    solvers: list[_NodeBootstrapSolver],
+    rng: np.random.Generator,
+) -> StructuralCausalModel:
+    """Refit SCM structural equations via vectorized precomputed Ridge solvers."""
     boot_scm = StructuralCausalModel(ridge_alpha=base_scm.ridge_alpha)
     boot_scm.graph = base_scm.graph
     boot_scm.topo_order = base_scm.topo_order
@@ -83,55 +133,43 @@ def _residual_bootstrap_scm(
     boot_scm.history_df = base_scm.history_df
     boot_scm.equations = {}
 
-    from sklearn.linear_model import Ridge
+    for solver in solvers:
+        base_eq = base_scm.equations[solver.node]
+        n_res = len(solver.residuals)
+        if n_res == 0:
+            boot_scm.equations[solver.node] = base_eq
+            continue
 
-    for node_name in base_scm.topo_order:
-        base_eq = base_scm.equations[node_name]
-        y_boot = boot_df[node_name].to_numpy(dtype=float)[start_row:]
-        y_boot_space = _logit(y_boot) if base_eq.is_probability_target else y_boot
-        y_orig = base_scm.history_df[node_name].to_numpy(dtype=float)[start_row:]
-        y_orig_space = _logit(y_orig) if base_eq.is_probability_target else y_orig
-        if not base_eq.parents:
-            mean_val = float(np.mean(y_boot_space))
-            residuals = y_orig_space - mean_val
-            boot_scm.equations[node_name] = type(base_eq)(
-                node=node_name,
+        sampled_u = rng.choice(solver.residuals, size=n_res, replace=True)
+        y_star_space = solver.base_y_hat + sampled_u
+        if solver.is_probability_target:
+            y_star_space = np.clip(y_star_space, -9.2, 9.2)
+
+        y_mean = float(np.mean(y_star_space))
+        if not solver.parents:
+            residuals = solver.y_orig_space - y_mean
+            boot_scm.equations[solver.node] = type(base_eq)(
+                node=solver.node,
                 parents=[],
-                intercept=mean_val,
+                intercept=y_mean,
                 weights=[],
-                is_probability_target=base_eq.is_probability_target,
+                is_probability_target=solver.is_probability_target,
                 noise_std=float(np.std(residuals)),
                 r2_score=base_eq.r2_score,
                 residuals=residuals,
             )
             continue
 
-        x_cols = [
-            boot_df[t.variable].to_numpy(dtype=float)[start_row - t.lag : len(boot_df) - t.lag]
-            for t in base_eq.parents
-        ]
-        x_mat = np.column_stack(x_cols)
-        col_stds = np.std(x_mat, axis=0)
-        safe_stds = np.where(col_stds > 1e-8, col_stds, 1.0)
-        reg = Ridge(alpha=base_scm.ridge_alpha, fit_intercept=True)
-        reg.fit(x_mat / safe_stds, y_boot_space)
-        weights = (reg.coef_ / safe_stds).astype(float).tolist()
-        intercept = float(reg.intercept_)
-        x_orig = np.column_stack(
-            [
-                base_scm.history_df[t.variable].to_numpy(dtype=float)[
-                    start_row - t.lag : len(base_scm.history_df) - t.lag
-                ]
-                for t in base_eq.parents
-            ]
-        )
-        residuals = y_orig_space - (intercept + x_orig @ np.asarray(weights, dtype=float))
-        boot_scm.equations[node_name] = type(base_eq)(
-            node=node_name,
+        weights_arr = solver.proj_matrix @ (y_star_space - y_mean)
+        intercept = float(y_mean - np.dot(solver.x_mean, weights_arr))
+        residuals = solver.y_orig_space - (intercept + solver.x_orig @ weights_arr)
+
+        boot_scm.equations[solver.node] = type(base_eq)(
+            node=solver.node,
             parents=base_eq.parents,
             intercept=intercept,
-            weights=weights,
-            is_probability_target=base_eq.is_probability_target,
+            weights=weights_arr.astype(float).tolist(),
+            is_probability_target=solver.is_probability_target,
             noise_std=float(np.std(residuals)),
             r2_score=base_eq.r2_score,
             residuals=residuals,
@@ -150,16 +188,17 @@ def estimate_bootstrap_confidence(
     seed: int = settings.default_seed,
     fitted_scm: StructuralCausalModel | None = None,
 ) -> BootstrapUncertainty:
-    """Quantify 95% confidence bounds via residual bootstrap over the fitted SCM."""
+    """Quantify 95% confidence bounds via vectorized residual bootstrap over the SCM."""
     rng = np.random.default_rng(seed)
     base_scm = fitted_scm or StructuralCausalModel().fit(dataset, graph=graph)
     point_sim = base_scm.intervene(interventions, horizon_steps=horizon_steps)
+    solvers = _build_bootstrap_solvers(base_scm)
 
     intervened_probs: list[float] = []
     reductions: list[float] = []
 
     for _ in range(max(n_bootstrap, 8)):
-        boot_scm = _residual_bootstrap_scm(base_scm, rng=rng)
+        boot_scm = _fast_residual_bootstrap_scm(base_scm, solvers=solvers, rng=rng)
         sim = boot_scm.intervene(interventions, horizon_steps=horizon_steps)
         intervened_probs.append(sim.intervened_failure_prob)
         reductions.append(sim.failure_reduction_abs)

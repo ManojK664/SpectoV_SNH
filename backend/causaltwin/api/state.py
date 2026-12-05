@@ -6,6 +6,7 @@ from causaltwin.causal import (
     InterventionOptimizer,
     StructuralCausalModel,
     discover_causal_graph,
+    discover_dynamic_causal_timeline,
 )
 from causaltwin.data import list_scenarios, simulate_scenario
 from causaltwin.schemas.causal import CausalGraphResponse, RecommendationResponse
@@ -20,6 +21,9 @@ class CachedTwinEntry:
     graph: CausalGraphResponse | None = None
     scm: StructuralCausalModel | None = None
     recommendations: RecommendationResponse | None = None
+    timeline_cache: dict[tuple[int, int, int], list[CausalGraphResponse]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
@@ -114,6 +118,27 @@ class TwinStateStore:
         ).recommend(horizon_steps=horizon_steps, top_k=top_k)
         entry.recommendations = rec
         return rec
+
+    def get_or_timeline(
+        self,
+        dataset_id: str,
+        window_size: int = 160,
+        step_size: int = 80,
+        max_lag: int = 2,
+    ) -> list[CausalGraphResponse]:
+        """Return cached sliding-window causal graphs or compute and cache them."""
+        entry = self.ensure_preset_loaded(dataset_id)
+        key = (window_size, step_size, max_lag)
+        if key in entry.timeline_cache:
+            return entry.timeline_cache[key]
+        tl = discover_dynamic_causal_timeline(
+            entry.dataset,
+            window_size=window_size,
+            step_size=step_size,
+            max_lag=max_lag,
+        )
+        entry.timeline_cache[key] = tl
+        return tl
 
 
 state_store = TwinStateStore()
