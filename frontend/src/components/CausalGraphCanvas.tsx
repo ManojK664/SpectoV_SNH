@@ -67,8 +67,8 @@ function computeLayeredPositions(
   edges: CausalEdge[],
   targetNode: string
 ): Record<string, { x: number; y: number }> {
-  const width = 920;
-  const height = 430;
+  const width = 940;
+  const height = 460;
   const rankMap: Record<string, number> = {};
 
   for (const node of nodes) {
@@ -95,7 +95,7 @@ function computeLayeredPositions(
     columns[col].push(node);
   }
 
-  const colX = [115, 370, 625, 815];
+  const colX = [115, 375, 635, 835];
   const positions: Record<string, { x: number; y: number }> = {};
 
   for (const colIdx of [0, 1, 2, 3]) {
@@ -104,7 +104,7 @@ function computeLayeredPositions(
     const stepY = height / (items.length + 1);
     items.forEach((node, idx) => {
       positions[node.name] = {
-        x: Math.min(width - 95, colX[colIdx]),
+        x: Math.min(width - 98, colX[colIdx]),
         y: Math.round(stepY * (idx + 1)),
       };
     });
@@ -193,9 +193,12 @@ export function CausalGraphCanvas({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/80">
-        <svg viewBox="0 0 920 430" className="h-[400px] w-full min-w-[740px]">
+      <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-slate-950/90">
+        <svg viewBox="0 0 940 460" className="h-[430px] w-full min-w-[760px]">
           <defs>
+            <filter id="node-glow" x="-15%" y="-15%" width="130%" height="130%">
+              <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#22d3ee" floodOpacity="0.35" />
+            </filter>
             <marker
               id="arrow-pos"
               viewBox="0 0 10 10"
@@ -321,7 +324,8 @@ export function CausalGraphCanvas({
                 key={node.name}
                 transform={`translate(${pos.x - nodeW / 2}, ${pos.y - nodeH / 2})`}
                 onClick={() => onSelectNode(node.name)}
-                className="cursor-pointer"
+                filter={isIntervened || isSelected ? "url(#node-glow)" : undefined}
+                className="cursor-pointer transition-opacity"
               >
                 <rect
                   width={nodeW}
