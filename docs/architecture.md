@@ -48,6 +48,34 @@ flowchart TB
 
 ---
 
+## End-to-End Request & Counterfactual Sequence
+
+```mermaid
+sequenceDiagram
+    actor Operator
+    participant UI as React Dashboard
+    participant API as FastAPI Service
+    participant Disc as Discovery + CI Pruning
+    participant SCM as Structural Causal Model
+    participant Opt as Pareto Optimizer
+
+    Operator->>UI: Select Domain / Upload CSV
+    UI->>API: GET /api/v1/causal/graph/{id}
+    API->>Disc: Lagged Granger-Ridge + Fisher-z CI Pruning
+    Disc-->>API: Acyclic DAG (Root Cause vs Spurious Proxy)
+    API-->>UI: CausalGraphResponse + Drift Score
+    Operator->>UI: Adjust What-If Slider do(X = x)
+    UI->>API: POST /api/v1/simulate/intervene
+    API->>SCM: Sever incoming edges into X + Forward Propagate
+    SCM-->>API: Observed vs Counterfactual Trajectory + 95% CI
+    API-->>UI: Render Cut Edges & Failure Drop
+    UI->>API: GET /api/v1/recommend/interventions/{id}
+    API->>Opt: Constrained Pareto Search + Bootstrap CI
+    Opt-->>UI: Smallest Safe Action + Correlation Trap Proof
+```
+
+---
+
 ## Frontend Component Architecture (`frontend/src/`)
 
 | Module | Responsibility |
