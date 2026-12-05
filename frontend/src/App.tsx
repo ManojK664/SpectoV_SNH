@@ -48,7 +48,19 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === "benchmarks" ? (
+        {twin.loading && activeTab === "twin" ? (
+          <div className="grid grid-cols-1 gap-4 animate-pulse">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 rounded-2xl border border-slate-800 bg-slate-900/70"
+                />
+              ))}
+            </div>
+            <div className="h-[420px] rounded-2xl border border-slate-800 bg-slate-900/70" />
+          </div>
+        ) : activeTab === "benchmarks" ? (
           <BenchmarkView />
         ) : (
           <>
