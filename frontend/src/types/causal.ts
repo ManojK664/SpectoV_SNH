@@ -162,3 +162,40 @@ export interface RecommendationResponse {
   correlation_vs_causal: CorrelationComparisonItem[];
   headline_insight: string;
 }
+
+export interface BenchmarkScenarioResult {
+  dataset_id: string;
+  title: string;
+  domain: string;
+  precision: number;
+  recall: number;
+  edge_f1: number;
+  shd: number;
+  naive_top_pick: string;
+  naive_fell_into_proxy_trap: boolean;
+  naive_oracle_reduction_pp: number;
+  causal_top_action: string;
+  causal_oracle_reduction_pp: number;
+  causal_predicted_prob: number;
+  oracle_after_causal_prob: number;
+  naive_regret: number;
+  causal_regret: number;
+  runtime_ms: number;
+}
+
+export interface BenchmarkSummaryStats {
+  mean_precision: number;
+  mean_recall: number;
+  mean_edge_f1: number;
+  mean_shd: number;
+  proxy_trap_avoided_rate: number;
+  mean_causal_reduction_pp: number;
+  mean_naive_reduction_pp: number;
+  mean_causal_regret: number;
+  mean_naive_regret: number;
+}
+
+export interface BenchmarkReport {
+  summary: BenchmarkSummaryStats;
+  scenarios: BenchmarkScenarioResult[];
+}

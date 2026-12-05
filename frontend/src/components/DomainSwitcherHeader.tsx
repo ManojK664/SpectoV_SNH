@@ -1,11 +1,13 @@
-import { Activity, Cpu, Factory, Server, Upload, Zap } from "lucide-react";
+import { Activity, BarChart3, Cpu, Factory, Server, Upload, Zap } from "lucide-react";
 import type { DatasetSummary, DomainType } from "../types/causal";
 
 interface DomainSwitcherHeaderProps {
   presets: DatasetSummary[];
   activeDatasetId: string;
+  activeTab: "twin" | "benchmarks";
   loading: boolean;
   onSelectDataset: (datasetId: string) => void;
+  onSelectTab: (tab: "twin" | "benchmarks") => void;
   onOpenUpload: () => void;
 }
 
@@ -19,8 +21,10 @@ function DomainIcon({ domain }: { domain: DomainType }) {
 export function DomainSwitcherHeader({
   presets,
   activeDatasetId,
+  activeTab,
   loading,
   onSelectDataset,
+  onSelectTab,
   onOpenUpload,
 }: DomainSwitcherHeaderProps) {
   return (
@@ -52,9 +56,12 @@ export function DomainSwitcherHeader({
                   key={preset.dataset_id}
                   type="button"
                   disabled={loading}
-                  onClick={() => onSelectDataset(preset.dataset_id)}
+                  onClick={() => {
+                    onSelectTab("twin");
+                    onSelectDataset(preset.dataset_id);
+                  }}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                    active
+                    activeTab === "twin" && active
                       ? "bg-cyan-500 text-slate-950 shadow-sm"
                       : "text-slate-300 hover:bg-slate-800 hover:text-white"
                   }`}
@@ -65,6 +72,19 @@ export function DomainSwitcherHeader({
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab(activeTab === "benchmarks" ? "twin" : "benchmarks")}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+              activeTab === "benchmarks"
+                ? "border-cyan-400 bg-cyan-500 text-slate-950"
+                : "border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800"
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            Benchmarks
+          </button>
 
           <button
             type="button"

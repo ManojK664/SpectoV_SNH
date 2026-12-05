@@ -1,4 +1,5 @@
 import type {
+  BenchmarkReport,
   CausalGraphResponse,
   DatasetDetailResponse,
   DatasetSummary,
@@ -100,5 +101,9 @@ export const api = {
         datasetId
       )}?target_threshold=${targetThreshold}`
     );
+  },
+
+  getBenchmarkSummary(): Promise<BenchmarkReport> {
+    return requestJson<BenchmarkReport>(`${API_BASE}/benchmark/summary`);
   },
 };

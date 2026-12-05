@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { BenchmarkView } from "./components/BenchmarkView";
 import { CausalGraphCanvas } from "./components/CausalGraphCanvas";
 import { CausalWindowScrubber } from "./components/CausalWindowScrubber";
 import { CorrelationVsCausalCard } from "./components/CorrelationVsCausalCard";
@@ -17,6 +18,7 @@ import type { InterventionSpec } from "./types/causal";
 export default function App() {
   const twin = useCausalTwin("smart_manufacturing");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"twin" | "benchmarks">("twin");
   const [simPreset, setSimPreset] = useState<InterventionSpec[] | null>(null);
 
   function handleApplyRecommendation(interventions: InterventionSpec[]) {
@@ -29,11 +31,13 @@ export default function App() {
       <DomainSwitcherHeader
         presets={twin.presets}
         activeDatasetId={twin.activeDatasetId}
+        activeTab={activeTab}
         loading={twin.loading}
         onSelectDataset={(id) => {
           setSimPreset(null);
           void twin.selectDataset(id);
         }}
+        onSelectTab={setActiveTab}
         onOpenUpload={() => setUploadOpen(true)}
       />
 
@@ -44,75 +48,81 @@ export default function App() {
           </div>
         )}
 
-        <StatusOverviewBar
-          summary={twin.detail?.summary ?? null}
-          graph={twin.graph}
-          recommendations={twin.recommendations}
-          simulation={twin.simulation}
-        />
-
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="space-y-5 lg:col-span-8">
-            <CausalGraphCanvas
-              graph={twin.graph}
-              selectedNode={twin.selectedNode}
-              simulation={twin.simulation}
-              onSelectNode={twin.setSelectedNode}
-            />
-
-            <CausalWindowScrubber
-              timeline={twin.timeline}
-              activeWindowIdx={twin.activeWindowIdx}
-              onSelectWindowIndex={twin.selectWindowIndex}
-            />
-
-            <TelemetryStreamChart
-              rows={twin.detail?.rows ?? []}
-              events={twin.detail?.events ?? []}
-              variables={twin.detail?.summary.variables ?? []}
-              selectedNode={twin.selectedNode}
-              simulation={twin.simulation}
-            />
-
-            <CorrelationVsCausalCard recommendations={twin.recommendations} />
-
-            <ExplanationLayerPanel
+        {activeTab === "benchmarks" ? (
+          <BenchmarkView />
+        ) : (
+          <>
+            <StatusOverviewBar
+              summary={twin.detail?.summary ?? null}
               graph={twin.graph}
               recommendations={twin.recommendations}
               simulation={twin.simulation}
-              sampleCount={twin.detail?.summary.num_rows ?? 0}
-            />
-          </div>
-
-          <div className="space-y-5 lg:col-span-4">
-            <WhatIfSimulatorPanel
-              graph={twin.graph}
-              variables={twin.detail?.summary.variables ?? []}
-              simulation={twin.simulation}
-              simulating={twin.simulating}
-              onSimulate={twin.runSimulation}
-              onReset={() => {
-                setSimPreset(null);
-                twin.clearSimulation();
-              }}
-              externalPreset={simPreset}
             />
 
-            <InterventionRecommender
-              recommendations={twin.recommendations}
-              onApply={handleApplyRecommendation}
-            />
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <div className="space-y-5 lg:col-span-8">
+                <CausalGraphCanvas
+                  graph={twin.graph}
+                  selectedNode={twin.selectedNode}
+                  simulation={twin.simulation}
+                  onSelectNode={twin.setSelectedNode}
+                />
 
-            <LiveStreamPanel datasetId={twin.activeDatasetId} />
+                <CausalWindowScrubber
+                  timeline={twin.timeline}
+                  activeWindowIdx={twin.activeWindowIdx}
+                  onSelectWindowIndex={twin.selectWindowIndex}
+                />
 
-            <NodeInspectorDrawer
-              datasetId={twin.activeDatasetId}
-              graph={twin.graph}
-              variables={twin.detail?.summary.variables ?? []}
-              selectedNode={twin.selectedNode}
-            />
-          </div>
-        </div>
+                <TelemetryStreamChart
+                  rows={twin.detail?.rows ?? []}
+                  events={twin.detail?.events ?? []}
+                  variables={twin.detail?.summary.variables ?? []}
+                  selectedNode={twin.selectedNode}
+                  simulation={twin.simulation}
+                />
+
+                <CorrelationVsCausalCard recommendations={twin.recommendations} />
+
+                <ExplanationLayerPanel
+                  graph={twin.graph}
+                  recommendations={twin.recommendations}
+                  simulation={twin.simulation}
+                  sampleCount={twin.detail?.summary.num_rows ?? 0}
+                />
+              </div>
+
+              <div className="space-y-5 lg:col-span-4">
+                <WhatIfSimulatorPanel
+                  graph={twin.graph}
+                  variables={twin.detail?.summary.variables ?? []}
+                  simulation={twin.simulation}
+                  simulating={twin.simulating}
+                  onSimulate={twin.runSimulation}
+                  onReset={() => {
+                    setSimPreset(null);
+                    twin.clearSimulation();
+                  }}
+                  externalPreset={simPreset}
+                />
+
+                <InterventionRecommender
+                  recommendations={twin.recommendations}
+                  onApply={handleApplyRecommendation}
+                />
+
+                <LiveStreamPanel datasetId={twin.activeDatasetId} />
+
+                <NodeInspectorDrawer
+                  datasetId={twin.activeDatasetId}
+                  graph={twin.graph}
+                  variables={twin.detail?.summary.variables ?? []}
+                  selectedNode={twin.selectedNode}
+                />
+              </div>
+            </div>
+          </>
+        )}
       </main>
 
       <CsvUploadModal
