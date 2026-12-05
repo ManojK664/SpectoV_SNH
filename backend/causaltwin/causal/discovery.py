@@ -67,8 +67,8 @@ def estimate_lagged_granger_edges(
     prep: PreparedTelemetry,
     max_lag: int = 2,
     alpha: float = settings.significance_alpha,
-    min_weight: float = 0.10,
-    ridge_alpha: float = 0.2,
+    min_weight: float = 0.13,
+    ridge_alpha: float = 0.35,
 ) -> list[CausalEdge]:
     """Discover time-lagged causal edges X(t-tau) -> Y(t) via multivariate Granger-Ridge."""
     cols = prep.sensor_cols
@@ -257,10 +257,19 @@ def prune_and_discover_contemporaneous_edges(
     for e in contemp_edges:
         contemp_parents[e.target].append(e.source)
 
+    lag_parents: dict[str, list[tuple[str, int]]] = {c: [] for c in cols}
+    for e in lagged_edges:
+        lag_parents[e.target].append((e.source, e.lag))
+
     for edge in lagged_edges:
         cond_names = [col_map[(edge.target, lag)] for lag in range(1, max_lag + 1)]
         for parent in contemp_parents.get(edge.target, []):
             cond_names.append(parent)
+            if edge.lag >= 1:
+                cond_names.append(col_map[(parent, edge.lag)])
+        for l_parent, l_lag in lag_parents.get(edge.target, []):
+            if l_parent != edge.source and l_lag <= edge.lag:
+                cond_names.append(col_map[(l_parent, l_lag)])
         cond_indices = [lag_col_idx[name] for name in dict.fromkeys(cond_names)]
         src_lag_idx = lag_col_idx[col_map[(edge.source, edge.lag)]]
         dst_idx = lag_col_idx[edge.target]
