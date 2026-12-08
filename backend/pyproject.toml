@@ -1,6 +1,6 @@
 [project]
 name = "causaltwin"
-version = "0.1.0"
+version = "1.0.0"
 description = "CausalTwin: Causal Digital Twin AI engine for root-cause discovery, do-calculus simulation, and minimum-cost failure intervention."
 requires-python = ">=3.12"
 dependencies = [
